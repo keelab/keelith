@@ -84,6 +84,7 @@ func Middleware(authorizer Authorizer) (middleware.Middleware, error) {
 					401,
 					"UNAUTHENTICATED",
 					"authentication is required",
+					kerrors.WithPublic(),
 				)
 			}
 			if err := principal.Validate(time.Now()); err != nil {
@@ -92,6 +93,7 @@ func Middleware(authorizer Authorizer) (middleware.Middleware, error) {
 					401,
 					"UNAUTHENTICATED",
 					"authentication is required",
+					kerrors.WithPublic(),
 				)
 			}
 			target, ok := operation.FromContext(ctx)
@@ -122,6 +124,7 @@ func Middleware(authorizer Authorizer) (middleware.Middleware, error) {
 					DeniedCode,
 					DeniedReason,
 					"permission denied",
+					kerrors.WithPublic(),
 				)
 			}
 			return next(ctx, request)

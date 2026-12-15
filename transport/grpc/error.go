@@ -33,6 +33,7 @@ var (
 
 // ErrorCodec maps immutable Keelith Errors to gRPC status details.
 type ErrorCodec struct {
+	strict  bool
 	allowed []string
 }
 
@@ -59,18 +60,29 @@ func NewErrorCodec(allowedMetadata ...string) (*ErrorCodec, error) {
 	return &ErrorCodec{allowed: allowed}, nil
 }
 
+// PublicErrorsOnly 返回严格编码器，不改变已有实例或远端解码结果。
+func (codec *ErrorCodec) PublicErrorsOnly() *ErrorCodec {
+	return &ErrorCodec{strict: true, allowed: codec.allowedKeys()}
+}
+
 // Encode converts err to a gRPC-compatible status error.
 func (codec *ErrorCodec) Encode(err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, context.Canceled) ||
-		errors.Is(err, context.DeadlineExceeded) {
+	frameworkErr, matched := kerrors.As(err)
+	strict := codec != nil && codec.strict
+	// 严格模式只公开服务边界显式标记的错误，其余按内部错误返回。
+	if strict && (!matched || !frameworkErr.Public()) {
+		return status.Error(codes.Internal, "internal server error")
+	}
+	// 旧协议优先处理上下文错误。显式分类和严格模式不让内部 Cause 覆盖公开语义。
+	if !strict && frameworkErr.Kind() == "" &&
+		(errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)) {
 		return status.FromContextError(err).Err()
 	}
 
-	var frameworkErr *kerrors.Error
-	if !errors.As(err, &frameworkErr) {
+	if !matched {
 		if _, ok := status.FromError(err); ok {
 			return err
 		}

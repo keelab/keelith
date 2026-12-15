@@ -73,6 +73,12 @@ func (e *Error) Kind() Kind {
 // WithCause 为语义构造器或 Clone 指定内部原因，不参与序列化。
 func WithCause(err error) Option { return optionFunc(func(e *Error) { e.cause = err }) }
 
+// WithPublic 允许严格模式公开该错误。标记不经过 Frame 或网络传播。
+func WithPublic() Option { return optionFunc(func(e *Error) { e.public = true }) }
+
+// Public 报告本地服务是否允许公开该错误。
+func (e *Error) Public() bool { return e != nil && e.public }
+
 // InvalidArgument 使用兼容码 400 构造错误。
 func InvalidArgument(reason, message string, options ...Option) *Error {
 	e := New(400, reason, message, options...)

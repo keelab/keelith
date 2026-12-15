@@ -32,6 +32,7 @@ func (f routerOptionFunc) applyRouter(options *routerOptions) error {
 }
 
 type routerOptions struct {
+	strictErrors      bool
 	bundle            *middleware.Bundle
 	metadataPolicy    metadata.Policy
 	maxResponseBytes  int64
@@ -90,6 +91,14 @@ func WithErrorMetadata(keys ...string) RouterOption {
 			return err
 		}
 		options.errorMetadataKeys = normalized
+		return nil
+	})
+}
+
+// WithPublicErrorsOnly 仅公开本地 WithPublic 标记的框架错误。不能与自定义错误编码器混用。
+func WithPublicErrorsOnly() RouterOption {
+	return routerOptionFunc(func(o *routerOptions) error {
+		o.strictErrors = true
 		return nil
 	})
 }
@@ -160,8 +169,12 @@ func NewRouter(optionList ...RouterOption) (*Router, error) {
 			return nil, fmt.Errorf("%w: router option %d: %w", ErrInvalidOption, index, err)
 		}
 	}
+	// 严格模式依赖默认编码器，自定义编码器会绕过公开策略。
+	if options.strictErrors && options.errorEncoder != nil {
+		return nil, fmt.Errorf("%w: public errors only requires the default encoder", ErrInvalidOption)
+	}
 	if options.errorEncoder == nil {
-		options.errorEncoder = newErrorEncoder(options.errorMetadataKeys)
+		options.errorEncoder = newErrorEncoder(options.errorMetadataKeys, options.strictErrors)
 	}
 	return &Router{
 		mux:              nethttp.NewServeMux(),

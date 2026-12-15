@@ -150,6 +150,7 @@ func frameworkError(cause error) error {
 		Code,
 		Reason,
 		"authentication failed",
+		kerrors.WithPublic(),
 	)
 }
 

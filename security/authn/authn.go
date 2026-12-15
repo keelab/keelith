@@ -123,6 +123,18 @@ func Middleware(
 	extractor Extractor,
 	authenticator Authenticator,
 ) (middleware.Middleware, error) {
+	return MiddlewareWithErrorMapper(extractor, authenticator, nil)
+}
+
+// MiddlewareWithErrorMapper 仅映射认证器执行错误。返回 nil 沿用默认拒绝，不能放行。
+//
+// 凭据提取失败和 Principal 校验失败始终是 401：它们表示调用方凭据无效，
+// 而不是依赖不可用。mapper 只接收 authenticator 返回的错误。
+func MiddlewareWithErrorMapper(
+	extractor Extractor,
+	authenticator Authenticator,
+	mapper func(error) *kerrors.Error,
+) (middleware.Middleware, error) {
 	if isNil(extractor) || isNil(authenticator) {
 		return nil, ErrInvalidAuthenticator
 	}
@@ -134,6 +146,12 @@ func Middleware(
 			}
 			principal, err := authenticator.Authenticate(ctx, credential)
 			if err != nil {
+				if mapper != nil {
+					if mapped := mapper(err); mapped != nil {
+						// 保留原始错误作为 Cause 供诊断，请求仍然被拒绝。
+						return nil, mapped.Clone(kerrors.WithCause(err))
+					}
+				}
 				return nil, frameworkError(err)
 			}
 			if err := principal.Validate(time.Now()); err != nil {

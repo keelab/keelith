@@ -624,3 +624,35 @@ func isNilProto(message proto.Message) bool {
 	reflection := message.ProtoReflect()
 	return !reflection.IsValid()
 }
+
+// EncodeNoContent 只写 204，不编码处理器返回值。
+//
+// 用于没有正文的成功响应。调用方设置的 Cookie 与 Header 保持不变。
+func EncodeNoContent(_ context.Context, writer nethttp.ResponseWriter, _ any) error {
+	writer.WriteHeader(nethttp.StatusNoContent)
+	return nil
+}
+
+// EncodeRedirect 使用处理器返回的字符串作为 Location。
+//
+// 仅接受 301、302、303、307、308。调用方负责校验跳转目标，框架不判断业务跳转规则。
+func EncodeRedirect(status int) Encoder {
+	return func(_ context.Context, writer nethttp.ResponseWriter, response any) error {
+		switch status {
+		case nethttp.StatusMovedPermanently,
+			nethttp.StatusFound,
+			nethttp.StatusSeeOther,
+			nethttp.StatusTemporaryRedirect,
+			nethttp.StatusPermanentRedirect:
+		default:
+			return fmt.Errorf("%w: invalid redirect status %d", ErrInvalidOption, status)
+		}
+		location, ok := response.(string)
+		if !ok || strings.TrimSpace(location) == "" || strings.ContainsAny(location, "\r\n") {
+			return fmt.Errorf("%w: invalid redirect location", ErrInvalidCall)
+		}
+		writer.Header().Set("Location", location)
+		writer.WriteHeader(status)
+		return nil
+	}
+}

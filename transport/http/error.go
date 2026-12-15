@@ -195,3 +195,31 @@ func validateErrorMetadata(keys []string) ([]string, error) {
 	sort.Strings(normalized)
 	return normalized, nil
 }
+
+// responseError 保留远端错误响应的真实 HTTP 状态。
+type responseError struct {
+	status int
+	cause  error
+}
+
+func (e *responseError) Error() string { return e.cause.Error() }
+
+func (e *responseError) Unwrap() error { return e.cause }
+
+// withResponseStatus 仅在错误响应上附加状态，成功路径原样返回。
+func withResponseStatus(status int, err error) error {
+	if status < nethttp.StatusBadRequest || err == nil {
+		return err
+	}
+	return &responseError{status: status, cause: err}
+}
+
+// StatusCode 返回远端错误响应的真实 HTTP 状态，无响应时返回零。
+//
+// 它与 kerrors.Code 相互独立：业务码非零时也能单独读取状态。
+func StatusCode(err error) int {
+	if e, ok := errors.AsType[*responseError](err); ok {
+		return e.status
+	}
+	return 0
+}

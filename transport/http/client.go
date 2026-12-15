@@ -46,18 +46,20 @@ func (call ClientCall[T]) request() *nethttp.Request {
 
 func (call ClientCall[T]) decode(ctx context.Context, response *nethttp.Response) (any, error) {
 	if response.StatusCode >= nethttp.StatusBadRequest {
+		status := response.StatusCode
 		if call.DecodeError == nil {
-			return nil, decodeHTTPError(response)
+			return nil, withResponseStatus(status, decodeHTTPError(response))
 		}
 		// 自定义解码器只运行一次，正文由框架关闭。
-		if err := call.DecodeError(ctx, response); err != nil {
-			return nil, err
+		err := call.DecodeError(ctx, response)
+		if err == nil {
+			err = fmt.Errorf(
+				"%w: DecodeError returned nil for HTTP %d",
+				ErrInvalidCall,
+				status,
+			)
 		}
-		return nil, fmt.Errorf(
-			"%w: DecodeError returned nil for HTTP %d",
-			ErrInvalidCall,
-			response.StatusCode,
-		)
+		return nil, withResponseStatus(status, err)
 	}
 	return call.Decode(ctx, response)
 }
@@ -363,11 +365,12 @@ func (c *Client) invoke(
 	}()
 
 	if headerSize(response.Header) > int64(c.maxHeaderBytes) {
-		return nil, ErrHeaderTooLarge
+		return nil, withResponseStatus(response.StatusCode, ErrHeaderTooLarge)
 	}
-	if !call.streaming() {
+	// 错误响应必须受限，否则自定义解码器可能读取无限正文。
+	if !call.streaming() || response.StatusCode >= nethttp.StatusBadRequest {
 		if response.ContentLength > c.maxResponseBytes {
-			return nil, ErrResponseTooLarge
+			return nil, withResponseStatus(response.StatusCode, ErrResponseTooLarge)
 		}
 		response.Body = &limitedReadCloser{
 			reader:    response.Body,
@@ -376,7 +379,7 @@ func (c *Client) invoke(
 	}
 	inbound, err := c.metadataPolicy.Extract(httpHeaderCarrier(response.Header))
 	if err != nil {
-		return nil, err
+		return nil, withResponseStatus(response.StatusCode, err)
 	}
 	decodeContext := metadata.WithInbound(ctx, inbound)
 	return call.decode(decodeContext, response)
@@ -457,6 +460,12 @@ func InvokeJSON[T any](
 func decodeHTTPError(response *nethttp.Response) error {
 	var envelope ErrorEnvelope
 	if err := json.NewDecoder(response.Body).Decode(&envelope); err != nil {
+		// 传输层错误不能被伪装成业务错误。
+		if errors.Is(err, ErrResponseTooLarge) ||
+			errors.Is(err, context.Canceled) ||
+			errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
 		return kerrors.New(
 			int32(response.StatusCode),
 			"HTTP_"+nethttp.StatusText(response.StatusCode),

@@ -11,6 +11,7 @@ import (
 // Code and Reason form its stable machine identity. Message is human-facing
 // and may vary without changing errors.Is matching.
 type Error struct {
+	kind     Kind
 	code     int32
 	reason   string
 	message  string
@@ -117,6 +118,7 @@ func (e *Error) Clone(options ...Option) *Error {
 		return nil
 	}
 	clone := &Error{
+		kind:     e.kind,
 		code:     e.code,
 		reason:   e.reason,
 		message:  e.message,

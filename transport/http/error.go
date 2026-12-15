@@ -67,7 +67,7 @@ func errorEnvelope(
 ) (int, ErrorEnvelope) {
 	var frameworkErr *kerrors.Error
 	if errors.As(err, &frameworkErr) {
-		status := statusFromCode(frameworkErr.Code())
+		status := errorStatus(frameworkErr)
 		return status, ErrorEnvelope{
 			Code:     frameworkErr.Code(),
 			Reason:   frameworkErr.Reason(),
@@ -115,6 +115,34 @@ func statusFromCode(code int32) int {
 		return int(code)
 	}
 	return nethttp.StatusInternalServerError
+}
+
+// errorStatus 优先使用显式分类，未设置时沿用数字码映射。
+func errorStatus(e *kerrors.Error) int {
+	switch e.Kind() {
+	case "":
+		return statusFromCode(e.Code())
+	case kerrors.KindInvalidArgument:
+		return nethttp.StatusBadRequest
+	case kerrors.KindUnauthenticated:
+		return nethttp.StatusUnauthorized
+	case kerrors.KindPermissionDenied:
+		return nethttp.StatusForbidden
+	case kerrors.KindNotFound:
+		return nethttp.StatusNotFound
+	case kerrors.KindConflict:
+		return nethttp.StatusConflict
+	case kerrors.KindResourceExhausted:
+		return nethttp.StatusTooManyRequests
+	case kerrors.KindInternal:
+		return nethttp.StatusInternalServerError
+	case kerrors.KindUnavailable:
+		return nethttp.StatusServiceUnavailable
+	case kerrors.KindDeadlineExceeded:
+		return nethttp.StatusGatewayTimeout
+	default:
+		return nethttp.StatusInternalServerError
+	}
 }
 
 func filterErrorMetadata(

@@ -15,6 +15,7 @@ import (
 	kclient "github.com/keelab/keelith/client"
 	kerrors "github.com/keelab/keelith/errors"
 	"github.com/keelab/keelith/governance/failure"
+	"github.com/keelab/keelith/governance/timeout"
 	"github.com/keelab/keelith/metadata"
 	"github.com/keelab/keelith/middleware"
 	"github.com/keelab/keelith/operation"
@@ -80,6 +81,7 @@ func (f clientOptionFunc) applyClient(options *clientOptions) error {
 }
 
 type clientOptions struct {
+	timeout          time.Duration
 	bundle           *middleware.Bundle
 	metadataPolicy   metadata.Policy
 	maxResponseBytes int64
@@ -87,6 +89,23 @@ type clientOptions struct {
 	propagator       propagation.TextMapPropagator
 	tlsConfig        *tls.Config
 	picker           kclient.Picker
+}
+
+// WithClientTimeout 为固定端点配置单次调用超时，内部复用 timeout 中间件。
+//
+// 取该值与调用期限、原客户端超时中的较短者；不修改调用方共享的 Client，
+// 不附加重试。不能与 WithClientMiddleware 同时使用。
+func WithClientTimeout(d time.Duration) ClientOption {
+	return clientOptionFunc(func(options *clientOptions) error {
+		if d <= 0 {
+			return fmt.Errorf("%w: client timeout must be positive", ErrInvalidOption)
+		}
+		if options.timeout != 0 {
+			return fmt.Errorf("%w: client timeout is already configured", ErrInvalidOption)
+		}
+		options.timeout = d
+		return nil
+	})
 }
 
 // WithClientMiddleware configures the immutable outbound middleware Bundle.
@@ -194,6 +213,33 @@ func NewClient(c *nethttp.Client, optionList ...ClientOption) (*Client, error) {
 		}
 		if err := option.applyClient(&options); err != nil {
 			return nil, fmt.Errorf("%w: client option %d: %w", ErrInvalidOption, index, err)
+		}
+	}
+	// 简化超时与自定义治理链互斥，避免双计时器和重复中间件。
+	if options.timeout > 0 {
+		if options.bundle != nil {
+			return nil, fmt.Errorf(
+				"%w: client timeout conflicts with a custom middleware bundle",
+				ErrInvalidOption,
+			)
+		}
+		// 与原客户端超时取较短者，并克隆，避免修改调用方共享的 Client。
+		if c.Timeout > 0 {
+			options.timeout = min(options.timeout, c.Timeout)
+			cloned := *c
+			cloned.Timeout = 0
+			c = &cloned
+		}
+		deadline, err := timeout.NewFixed(options.timeout)
+		if err != nil {
+			return nil, fmt.Errorf("%w: client timeout: %w", ErrInvalidOption, err)
+		}
+		options.bundle, err = middleware.NewBundle(middleware.Entry{
+			Name:       "timeout",
+			Middleware: deadline,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("build client timeout middleware: %w", err)
 		}
 	}
 	if options.tlsConfig != nil {

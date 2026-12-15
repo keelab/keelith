@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"time"
 
 	"github.com/keelab/keelith/governance/policy"
 	"github.com/keelab/keelith/middleware"
@@ -24,6 +25,20 @@ func New(resolver policy.Resolver) (middleware.Middleware, error) {
 	if isNilResolver(resolver) {
 		return nil, fmt.Errorf("%w: resolver is nil", ErrInvalidOption)
 	}
+	return deadlineMiddleware(resolver, 0), nil
+}
+
+// NewFixed 为固定端点限定单次调用，不查询动态策略。
+//
+// 适用于只调用一次的下游：无需构造 Policy、Store 或 Bundle。
+func NewFixed(duration time.Duration) (middleware.Middleware, error) {
+	if duration <= 0 {
+		return nil, fmt.Errorf("%w: timeout must be positive", ErrInvalidOption)
+	}
+	return deadlineMiddleware(nil, duration), nil
+}
+
+func deadlineMiddleware(resolver policy.Resolver, fixed time.Duration) middleware.Middleware {
 	return func(next middleware.Handler) middleware.Handler {
 		if next == nil {
 			return func(context.Context, any) (any, error) {
@@ -34,11 +49,14 @@ func New(resolver policy.Resolver) (middleware.Middleware, error) {
 			if ctx == nil {
 				return nil, fmt.Errorf("%w: context is nil", ErrInvalidOption)
 			}
-			target, ok := operation.FromContext(ctx)
-			if !ok {
-				return nil, ErrMissingOperation
+			duration := fixed
+			if resolver != nil {
+				target, ok := operation.FromContext(ctx)
+				if !ok {
+					return nil, ErrMissingOperation
+				}
+				duration = policy.Resolve(ctx, resolver, target).Timeout
 			}
-			duration := policy.Resolve(ctx, resolver, target).Timeout
 			if duration <= 0 {
 				return nil, fmt.Errorf("%w: resolved timeout must be positive", policy.ErrInvalidPolicy)
 			}
@@ -56,7 +74,7 @@ func New(resolver policy.Resolver) (middleware.Middleware, error) {
 				return response, nil
 			}
 		}
-	}, nil
+	}
 }
 
 func isNilResolver(resolver policy.Resolver) bool {

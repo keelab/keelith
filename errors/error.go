@@ -12,6 +12,7 @@ import (
 // and may vary without changing errors.Is matching.
 type Error struct {
 	kind     Kind
+	public   bool
 	code     int32
 	reason   string
 	message  string
@@ -119,6 +120,7 @@ func (e *Error) Clone(options ...Option) *Error {
 	}
 	clone := &Error{
 		kind:     e.kind,
+		public:   e.public,
 		code:     e.code,
 		reason:   e.reason,
 		message:  e.message,

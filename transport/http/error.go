@@ -43,7 +43,7 @@ type ErrorEnvelope struct {
 	Metadata map[string]string `json:"metadata,omitempty"`
 }
 
-func newErrorEncoder(allowedMetadata []string) ErrorEncoder {
+func newErrorEncoder(allowedMetadata []string, strict bool) ErrorEncoder {
 	allowed := make(map[string]struct{}, len(allowedMetadata))
 	for _, key := range allowedMetadata {
 		allowed[strings.ToLower(key)] = struct{}{}
@@ -53,7 +53,7 @@ func newErrorEncoder(allowedMetadata []string) ErrorEncoder {
 		writer nethttp.ResponseWriter,
 		err error,
 	) {
-		status, envelope := errorEnvelope(err, allowed)
+		status, envelope := errorEnvelope(err, allowed, strict)
 		writer.Header().Set("Content-Type", "application/json; charset=utf-8")
 		writer.Header().Set("X-Content-Type-Options", "nosniff")
 		writer.WriteHeader(status)
@@ -64,9 +64,18 @@ func newErrorEncoder(allowedMetadata []string) ErrorEncoder {
 func errorEnvelope(
 	err error,
 	allowedMetadata map[string]struct{},
+	strict bool,
 ) (int, ErrorEnvelope) {
 	var frameworkErr *kerrors.Error
 	if errors.As(err, &frameworkErr) {
+		// 严格模式只公开服务边界显式标记的错误，其余按内部错误返回。
+		if strict && !frameworkErr.Public() {
+			return nethttp.StatusInternalServerError, ErrorEnvelope{
+				Code:    nethttp.StatusInternalServerError,
+				Reason:  "INTERNAL",
+				Message: "internal server error",
+			}
+		}
 		status := errorStatus(frameworkErr)
 		return status, ErrorEnvelope{
 			Code:     frameworkErr.Code(),

@@ -1,6 +1,6 @@
 // [INPUT]: Go 错误链和本包的不可变 Error。
-// [OUTPUT]: 首个框架错误的提取与字段匹配。
-// [POS]: 应用码标识业务错误，避免调用方重复类型断言和字段比较。
+// [OUTPUT]: 首个框架错误的提取、字段匹配与协议无关分类。
+// [POS]: 应用码标识业务错误，传输层独立映射分类。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 
 package errors
@@ -41,4 +41,31 @@ func IsReason(err error, reason string) bool {
 func Match(err error, code int32, reason string) bool {
 	e, ok := As(err)
 	return ok && e.code == code && e.reason == reason
+}
+
+// Kind 表示协议无关的分类。空值沿用旧版数字码映射。
+type Kind string
+
+// 常用跨协议错误分类。
+const (
+	KindInvalidArgument   Kind = "invalid_argument"
+	KindUnauthenticated   Kind = "unauthenticated"
+	KindPermissionDenied  Kind = "permission_denied"
+	KindNotFound          Kind = "not_found"
+	KindConflict          Kind = "conflict"
+	KindResourceExhausted Kind = "resource_exhausted"
+	KindInternal          Kind = "internal"
+	KindUnavailable       Kind = "unavailable"
+	KindDeadlineExceeded  Kind = "deadline_exceeded"
+)
+
+// WithKind 指定传输语义，不改变 Code 和 Reason。
+func WithKind(kind Kind) Option { return optionFunc(func(e *Error) { e.kind = kind }) }
+
+// Kind 返回显式分类。
+func (e *Error) Kind() Kind {
+	if e == nil {
+		return ""
+	}
+	return e.kind
 }

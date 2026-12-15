@@ -5,6 +5,7 @@ package errors
 // Cause is deliberately absent because implementation errors must not cross a
 // transport boundary.
 type Frame struct {
+	Kind     Kind `json:",omitempty"`
 	Code     int32
 	Reason   string
 	Message  string
@@ -17,6 +18,7 @@ func ToFrame(target *Error) Frame {
 		return Frame{}
 	}
 	return Frame{
+		Kind:     target.Kind(),
 		Code:     target.Code(),
 		Reason:   target.Reason(),
 		Message:  target.Message(),
@@ -30,6 +32,7 @@ func FromFrame(frame Frame) *Error {
 		frame.Code,
 		frame.Reason,
 		frame.Message,
+		WithKind(frame.Kind),
 		WithMetadata(frame.Metadata),
 	)
 }

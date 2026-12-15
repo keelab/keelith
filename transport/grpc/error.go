@@ -16,6 +16,7 @@ import (
 )
 
 const (
+	errorKindKey  = "keelith_kind"
 	errorDomain   = "keelith.anniext.cn"
 	errorCodeKey  = "keelith_code"
 	defaultReason = "GRPC_ERROR"
@@ -41,7 +42,7 @@ func NewErrorCodec(allowedMetadata ...string) (*ErrorCodec, error) {
 	seen := make(map[string]struct{}, len(allowedMetadata))
 	for _, key := range allowedMetadata {
 		normalized := strings.ToLower(strings.TrimSpace(key))
-		if normalized == "" || normalized == errorCodeKey {
+		if normalized == "" || normalized == errorCodeKey || normalized == errorKindKey {
 			return nil, fmt.Errorf("%w: error metadata key %q", ErrInvalidOption, key)
 		}
 		if _, duplicate := seen[normalized]; duplicate {
@@ -78,6 +79,9 @@ func (codec *ErrorCodec) Encode(err error) error {
 	detailMetadata := map[string]string{
 		errorCodeKey: strconv.FormatInt(int64(frameworkErr.Code()), 10),
 	}
+	if frameworkErr.Kind() != "" {
+		detailMetadata[errorKindKey] = string(frameworkErr.Kind())
+	}
 	allowed := make(map[string]struct{}, len(codec.allowedKeys()))
 	for _, key := range codec.allowedKeys() {
 		allowed[key] = struct{}{}
@@ -93,7 +97,7 @@ func (codec *ErrorCodec) Encode(err error) error {
 		Domain:   errorDomain,
 		Metadata: detailMetadata,
 	}
-	target := status.New(codeToGRPC(frameworkErr.Code()), frameworkErr.Message())
+	target := status.New(errorCode(frameworkErr), frameworkErr.Message())
 	withDetails, detailErr := target.WithDetails(detail)
 	if detailErr != nil {
 		return target.Err()
@@ -130,6 +134,7 @@ func (codec *ErrorCodec) Decode(err error) error {
 			int32(code),
 			info.GetReason(),
 			target.Message(),
+			kerrors.WithKind(kerrors.Kind(info.GetMetadata()[errorKindKey])),
 			kerrors.WithMetadata(metadata),
 		)
 	}
@@ -173,6 +178,34 @@ func codeToGRPC(code int32) codes.Code {
 	case 503:
 		return codes.Unavailable
 	case 504:
+		return codes.DeadlineExceeded
+	default:
+		return codes.Internal
+	}
+}
+
+// errorCode 优先使用显式分类，未设置时沿用数字码映射。
+func errorCode(e *kerrors.Error) codes.Code {
+	switch e.Kind() {
+	case "":
+		return codeToGRPC(e.Code())
+	case kerrors.KindInvalidArgument:
+		return codes.InvalidArgument
+	case kerrors.KindUnauthenticated:
+		return codes.Unauthenticated
+	case kerrors.KindPermissionDenied:
+		return codes.PermissionDenied
+	case kerrors.KindNotFound:
+		return codes.NotFound
+	case kerrors.KindConflict:
+		return codes.Aborted
+	case kerrors.KindResourceExhausted:
+		return codes.ResourceExhausted
+	case kerrors.KindInternal:
+		return codes.Internal
+	case kerrors.KindUnavailable:
+		return codes.Unavailable
+	case kerrors.KindDeadlineExceeded:
 		return codes.DeadlineExceeded
 	default:
 		return codes.Internal

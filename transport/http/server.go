@@ -49,6 +49,7 @@ func (f serverOptionFunc) applyServer(options *serverOptions) error {
 type HandlerWrapper func(nethttp.Handler) (nethttp.Handler, error)
 
 type serverOptions struct {
+	responseHeaders nethttp.Header
 	address         string
 	name            string
 	maxRequestBytes int64
@@ -151,6 +152,48 @@ func WithIdleTimeout(timeout time.Duration) ServerOption {
 		options.idleTimeout = timeout
 		return nil
 	})
+}
+
+// WithResponseHeaders 在 Wrapper 与路由之前设置默认响应头，后续显式写入优先。
+//
+// 因此成功响应、解码失败、401、503 以及框架生成的 404/405 都带上这些头。
+// 该策略不覆盖标准库在进入 Handler 之前拒绝的请求。
+func WithResponseHeaders(headers nethttp.Header) ServerOption {
+	snapshot := headers.Clone()
+	return serverOptionFunc(func(options *serverOptions) error {
+		if options.responseHeaders == nil {
+			options.responseHeaders = make(nethttp.Header)
+		}
+		for key, values := range snapshot {
+			if !validHeaderName(key) {
+				return fmt.Errorf("invalid response header name %q", key)
+			}
+			for _, value := range values {
+				if !validHeaderValue(value) {
+					return fmt.Errorf("invalid response header %q", key)
+				}
+			}
+			options.responseHeaders[nethttp.CanonicalHeaderKey(key)] = values
+		}
+		return nil
+	})
+}
+
+// validHeaderName 按 RFC 9110 token 规则校验头部名称。
+func validHeaderName(key string) bool {
+	if key == "" {
+		return false
+	}
+	return strings.IndexFunc(key, func(r rune) bool {
+		return r <= 32 || r >= 127 || strings.ContainsRune("()<>@,;:\\\"/[]?={}", r)
+	}) < 0
+}
+
+// validHeaderValue 拒绝 CR、LF 与除水平制表符外的控制字符。
+func validHeaderValue(value string) bool {
+	return strings.IndexFunc(value, func(r rune) bool {
+		return r == 127 || (r < 32 && r != '\t')
+	}) < 0
 }
 
 // WithHandlerWrapper installs one outer HTTP handler wrapper at construction
@@ -263,6 +306,16 @@ func NewServer(router *Router, optionList ...ServerOption) (*Server, error) {
 		if isNilHTTPHandler(handler) {
 			return nil, fmt.Errorf("%w: wrapped http handler is nil", ErrInvalidOption)
 		}
+	}
+	// 响应头包在最外层：先写入默认值，路由或错误编码器的显式写入随后覆盖。
+	if len(options.responseHeaders) > 0 {
+		next := handler
+		handler = nethttp.HandlerFunc(func(writer nethttp.ResponseWriter, request *nethttp.Request) {
+			for key, values := range options.responseHeaders {
+				writer.Header()[key] = append([]string(nil), values...)
+			}
+			next.ServeHTTP(writer, request)
+		})
 	}
 	transport.handler = handler
 	transport.httpServer = &nethttp.Server{

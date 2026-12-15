@@ -79,6 +79,9 @@ func New(optionList ...Option) (application *Application, err error) {
 			return nil, fmt.Errorf("%w: option %d: %w", ErrInvalidOption, index, err)
 		}
 	}
+	if !settings.httpSet && (len(settings.httpServerOptions) > 0 || len(settings.httpRouterOptions) > 0) {
+		return nil, fmt.Errorf("%w: HTTP options require an HTTP listener", ErrInvalidOption)
+	}
 	if !settings.httpSet && !settings.grpcSet && len(settings.servers) == 0 && !settings.opsSet {
 		return nil, ErrNoListener
 	}
@@ -172,9 +175,7 @@ func New(optionList ...Option) (application *Application, err error) {
 		}
 		httpServer, err = buildHTTPServer(
 			profile,
-			settings.routes,
-			settings.name+"-http",
-			settings.httpAddress,
+			settings,
 			healthRegistry,
 			policy,
 			propagator,

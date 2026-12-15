@@ -205,14 +205,13 @@ func componentNames(components []kapp.Component) []string {
 
 func buildHTTPServer(
 	profile *service.Profile,
-	routes []route,
-	listenerName string,
-	address string,
+	settings options,
 	healthRegistry *health.Registry,
 	policy *metadata.Policy,
 	propagator propagation.TextMapPropagator,
 	bundle *middleware.Bundle,
 ) (*khttp.Server, error) {
+	listenerName := settings.name + "-http"
 	var surface *service.Surface
 	composed := bundle
 	var err error
@@ -226,11 +225,14 @@ func buildHTTPServer(
 			return nil, fmt.Errorf("compose HTTP surface: %w", err)
 		}
 	}
-	router, err := khttp.NewRouter(
+	// 调用方选项先应用，运行时选项后追加，因此运行时的关键配置不会被覆盖。
+	routerOpts := settings.httpRouterOptions
+	routerOpts = append(routerOpts,
 		khttp.WithMiddleware(composed),
 		khttp.WithMetadataPolicy(*policy),
 		khttp.WithPropagator(propagator),
 	)
+	router, err := khttp.NewRouter(routerOpts...)
 	if err != nil {
 		return nil, fmt.Errorf("build HTTP router: %w", err)
 	}
@@ -239,7 +241,7 @@ func buildHTTPServer(
 			return nil, fmt.Errorf("register HTTP services: %w", err)
 		}
 	}
-	for index, item := range routes {
+	for index, item := range settings.routes {
 		target, operationErr := operation.New(
 			"http",
 			"keelith.quickstart",
@@ -273,12 +275,13 @@ func buildHTTPServer(
 			return nil, fmt.Errorf("register HTTP route %d: %w", index, err)
 		}
 	}
-	server, err := khttp.NewServer(
-		router,
-		khttp.WithAddress(address),
+	serverOpts := settings.httpServerOptions
+	serverOpts = append(serverOpts,
+		khttp.WithAddress(settings.httpAddress),
 		khttp.WithName(listenerName),
 		khttp.WithHealth(healthRegistry),
 	)
+	server, err := khttp.NewServer(router, serverOpts...)
 	if err != nil {
 		return nil, err
 	}

@@ -20,6 +20,7 @@ import (
 	"github.com/keelab/keelith/ops"
 	"github.com/keelab/keelith/server"
 	"github.com/keelab/keelith/service"
+	khttp "github.com/keelab/keelith/transport/http"
 	"go.opentelemetry.io/otel/propagation"
 )
 
@@ -35,32 +36,34 @@ func (fn optionFunc) apply(options *options) error {
 }
 
 type options struct {
-	name           string
-	httpAddress    string
-	httpSet        bool
-	httpDefault    bool
-	grpcAddress    string
-	grpcSet        bool
-	grpcDefault    bool
-	bindings       []service.Binding
-	routes         []route
-	servers        []server.Server
-	components     []kapp.Component
-	health         *health.Registry
-	metadataPolicy *metadata.Policy
-	propagator     propagation.TextMapPropagator
-	serverBundle   *middleware.Bundle
-	streamBundle   *middleware.StreamBundle
-	output         io.Writer
-	stopTimeout    time.Duration
-	opsOptions     []ops.Option
-	opsSet         bool
-	profile        *service.Profile
-	graph          Graph
-	cleanups       []func(context.Context) error
-	runtimeStatus  []ops.RuntimeStatusRegistration
-	configFile     *configFileSettings
-	configManager  *config.Manager
+	name              string
+	httpServerOptions []khttp.ServerOption
+	httpRouterOptions []khttp.RouterOption
+	httpAddress       string
+	httpSet           bool
+	httpDefault       bool
+	grpcAddress       string
+	grpcSet           bool
+	grpcDefault       bool
+	bindings          []service.Binding
+	routes            []route
+	servers           []server.Server
+	components        []kapp.Component
+	health            *health.Registry
+	metadataPolicy    *metadata.Policy
+	propagator        propagation.TextMapPropagator
+	serverBundle      *middleware.Bundle
+	streamBundle      *middleware.StreamBundle
+	output            io.Writer
+	stopTimeout       time.Duration
+	opsOptions        []ops.Option
+	opsSet            bool
+	profile           *service.Profile
+	graph             Graph
+	cleanups          []func(context.Context) error
+	runtimeStatus     []ops.RuntimeStatusRegistration
+	configFile        *configFileSettings
+	configManager     *config.Manager
 }
 
 // Graph is the minimal dependency-graph contract accepted by the facade.
@@ -287,6 +290,24 @@ func WithName(name string) Option {
 			return fmt.Errorf("name %q is empty or not normalized", name)
 		}
 		options.name = normalized
+		return nil
+	})
+}
+
+// WithHTTPServerOptions 追加监听器选项。地址、名称和健康注册表始终由运行时指定。
+func WithHTTPServerOptions(opts ...khttp.ServerOption) Option {
+	snapshot := append([]khttp.ServerOption(nil), opts...)
+	return optionFunc(func(o *options) error {
+		o.httpServerOptions = append(o.httpServerOptions, snapshot...)
+		return nil
+	})
+}
+
+// WithHTTPRouterOptions 追加路由选项。运行时的中间件链、元数据策略和传播器优先。
+func WithHTTPRouterOptions(opts ...khttp.RouterOption) Option {
+	snapshot := append([]khttp.RouterOption(nil), opts...)
+	return optionFunc(func(o *options) error {
+		o.httpRouterOptions = append(o.httpRouterOptions, snapshot...)
 		return nil
 	})
 }

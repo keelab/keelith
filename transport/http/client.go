@@ -29,6 +29,9 @@ type ClientCall[T any] struct {
 	Request   *nethttp.Request
 	Decode    func(context.Context, *nethttp.Response) (T, error)
 	Streaming bool
+	// DecodeError 仅接收 4xx/5xx 响应，由调用方按供应商协议解码。
+	// 返回 nil 视为无效解码；框架负责关闭正文。
+	DecodeError func(context.Context, *nethttp.Response) error
 }
 
 type clientCall interface {
@@ -42,6 +45,20 @@ func (call ClientCall[T]) request() *nethttp.Request {
 }
 
 func (call ClientCall[T]) decode(ctx context.Context, response *nethttp.Response) (any, error) {
+	if response.StatusCode >= nethttp.StatusBadRequest {
+		if call.DecodeError == nil {
+			return nil, decodeHTTPError(response)
+		}
+		// 自定义解码器只运行一次，正文由框架关闭。
+		if err := call.DecodeError(ctx, response); err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf(
+			"%w: DecodeError returned nil for HTTP %d",
+			ErrInvalidCall,
+			response.StatusCode,
+		)
+	}
 	return call.Decode(ctx, response)
 }
 
@@ -362,9 +379,6 @@ func (c *Client) invoke(
 		return nil, err
 	}
 	decodeContext := metadata.WithInbound(ctx, inbound)
-	if response.StatusCode >= nethttp.StatusBadRequest {
-		return nil, decodeHTTPError(response)
-	}
 	return call.decode(decodeContext, response)
 }
 

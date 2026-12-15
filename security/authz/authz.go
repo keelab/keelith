@@ -18,6 +18,8 @@ import (
 )
 
 const (
+	// FailureReason 标识授权器执行失败。
+	FailureReason = "AUTHORIZATION_FAILED"
 	// DeniedReason is the stable permission-denied reason.
 	DeniedReason = "PERMISSION_DENIED"
 	// DeniedCode is the transport-neutral permission-denied code.
@@ -72,6 +74,17 @@ func (fn AuthorizerFunc) Authorize(
 
 // Middleware enforces authorization after authentication.
 func Middleware(authorizer Authorizer) (middleware.Middleware, error) {
+	return MiddlewareWithErrorMapper(authorizer, nil)
+}
+
+// MiddlewareWithErrorMapper 仅映射授权器执行错误。返回 nil 沿用默认拒绝，不能放行。
+//
+// 正常拒绝决策始终是 403，缺少身份或操作上下文也不经过 mapper：
+// 它们不是授权器执行失败。
+func MiddlewareWithErrorMapper(
+	authorizer Authorizer,
+	mapper func(error) *kerrors.Error,
+) (middleware.Middleware, error) {
 	if isNil(authorizer) {
 		return nil, ErrInvalidAuthorizer
 	}
@@ -112,10 +125,16 @@ func Middleware(authorizer Authorizer) (middleware.Middleware, error) {
 				request,
 			)
 			if err != nil {
+				if mapper != nil {
+					if mapped := mapper(err); mapped != nil {
+						// 保留原始错误作为 Cause 供诊断，请求仍然被拒绝。
+						return nil, mapped.Clone(kerrors.WithCause(err))
+					}
+				}
 				return nil, kerrors.Wrap(
 					err,
 					500,
-					"AUTHORIZATION_FAILED",
+					FailureReason,
 					"authorization evaluation failed",
 				)
 			}

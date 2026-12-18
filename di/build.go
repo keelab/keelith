@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
 	"sort"
@@ -388,6 +389,10 @@ func (builder *builder) invoke(item *provider, decorated *decoratedValue) (value
 		builder.captureComponent(item.constructor)
 		return []reflect.Value{item.constructor}, nil
 	}
+	// 图已复制清理栈，Lazy 的间接依赖不能再创建托管资源。
+	if item.ownsClose && builder.built {
+		return nil, fmt.Errorf("%w: lazy dependency %s owns lifecycle", ErrInvalidProvider, item.displayName)
+	}
 	inputs := make([]reflect.Value, item.function.NumIn())
 	decoratedUsed := false
 	for index := 0; index < item.function.NumIn(); index++ {
@@ -421,7 +426,23 @@ func (builder *builder) invoke(item *provider, decorated *decoratedValue) (value
 			return nil, fmt.Errorf("%w: %s: %w", ErrProviderFailed, item.displayName, errValue.Interface().(error))
 		}
 	}
-	if len(results) > 1 && results[len(results)-1].Type() == cleanupType {
+	if item.ownsClose {
+		resource := results[0].Interface()
+		if _, ok := resource.(app.Component); ok {
+			return nil, fmt.Errorf("%w: %s: WithClose conflicts with app.Component", ErrInvalidProvider, item.displayName)
+		}
+		value := reflect.ValueOf(resource)
+		switch value.Kind() {
+		case reflect.Invalid, reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+			if !value.IsValid() || value.IsNil() {
+				return nil, fmt.Errorf("%w: %s returned a nil io.Closer", ErrProviderFailed, item.displayName)
+			}
+		}
+		closer := resource.(io.Closer)
+		builder.cleanups = append(builder.cleanups, func(context.Context) error {
+			return closer.Close()
+		})
+	} else if len(results) > 1 && results[len(results)-1].Type() == cleanupType {
 		cleanupValue := results[len(results)-1]
 		results = results[:len(results)-1]
 		if !cleanupValue.IsNil() {
@@ -557,6 +578,9 @@ func (builder *builder) lazyValue(module string, parameter reflect.Type, scope S
 }
 
 func providerOwnsLifecycle(item *provider) bool {
+	if item.ownsClose {
+		return true
+	}
 	if item.function == nil {
 		return item.constructor.IsValid() && item.constructor.Type().Implements(componentType)
 	}

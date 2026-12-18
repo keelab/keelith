@@ -94,7 +94,7 @@ func feature(name string) di.Module {
 }
 
 var root = di.MustModule("root",
-    di.Provide(NewPool),
+    di.Provide(NewPool, di.WithClose()),
     di.IncludeWith(feature("a"), di.FromParent((**Pool)(nil))),
     di.IncludeWith(feature("b"), di.FromParent((**Pool)(nil))),
     di.Provide(func(in services) []string { return in.Names }),
@@ -104,3 +104,9 @@ var root = di.MustModule("root",
 `di.Build[[]string](ctx, root)` 返回的分组为 `[a b]`。分组按元素类型和组名匹配。本地贡献在前，子模块贡献按 `Include` 或 `IncludeWith` 顺序追加。没有可见贡献时，消费者得到空切片。声明 `ExportGroup` 却没有对应贡献时，校验失败。向更高一层公开时必须逐层导出。
 
 `Require` 和 `FromParent` 的参数是绑定类型的指针，因此 `*Pool` 使用 `(**Pool)(nil)`。命名输入使用 `RequireNamed` 和 `FromParentNamed`。父子双方都必须声明连接，普通 `Include` 不会自动向父模块查找。两个子模块共享原图中的同一个应用级实例；下一级仍须单独连接。`Validate` 和 `Build` 均检查缺失、重复和冲突的输入，以及可达依赖环。
+
+## 资源所有权
+
+上例假设 `NewPool` 返回 `*Pool` 或 `(*Pool, error)`，且 `*Pool` 实现 `io.Closer`。只有显式指定 `di.WithClose()` 才转移所有权。构造成功后，图将 `Close` 加入原有 `di.Cleanup` 栈。后续构造失败或首次调用 `Graph.Close` 时，图按逆序释放资源；单个关闭错误不会阻止其他清理，调用方可用 `errors.Is` 检查错误链。
+
+`WithClose` 不接受借用的 `di.Value`、`Out`、瞬态提供者、装饰器、显式 `Cleanup` 或 `app.Component`。不能用 `Lazy` 在构图后新建图托管的资源。普通 `Close()` 不接收上下文；需要取消、超时或关闭其他对象时，继续返回显式 `di.Cleanup`。

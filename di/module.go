@@ -7,6 +7,7 @@ package di
 
 import (
 	"fmt"
+	"io"
 	"reflect"
 	"runtime"
 	"strings"
@@ -38,6 +39,7 @@ type provider struct {
 	decorator   bool
 	override    bool
 	supplied    bool
+	ownsClose   bool
 	displayName string
 	static      *staticProviderSpec
 }
@@ -212,6 +214,35 @@ func Transient() ProviderOption {
 	})
 }
 
+// WithClose 将应用作用域构造函数返回的 io.Closer 交给图关闭。
+// 构造函数须返回 T 或 (T, error)，且不能同时提供 app.Component。
+func WithClose() ProviderOption {
+	return providerOptionFunc(func(item *provider) error {
+		switch {
+		case item.supplied:
+			return fmt.Errorf("%w: WithClose cannot be used with Value or OverrideValue", ErrInvalidProvider)
+		case item.decorator:
+			return fmt.Errorf("%w: WithClose cannot be used with Decorate", ErrInvalidProvider)
+		case item.ownsClose:
+			return fmt.Errorf("%w: duplicate WithClose", ErrInvalidProvider)
+		}
+		// As 只改变绑定类型，资源所有权取决于原始返回类型。
+		result := item.function.Out(0)
+		switch {
+		case isOutStruct(result):
+			return fmt.Errorf("%w: WithClose requires a single resource, not Out", ErrInvalidProvider)
+		case item.function.NumOut() > 1 && item.function.Out(1) == cleanupType:
+			return fmt.Errorf("%w: WithClose conflicts with explicit Cleanup", ErrInvalidProvider)
+		case result.Implements(componentType):
+			return fmt.Errorf("%w: WithClose conflicts with app.Component", ErrInvalidProvider)
+		case !result.Implements(reflect.TypeFor[io.Closer]()):
+			return fmt.Errorf("%w: WithClose requires %s to implement io.Closer", ErrInvalidProvider, result)
+		}
+		item.ownsClose = true
+		return nil
+	})
+}
+
 // As exposes a single constructor result through an interface type. Pass a
 // pointer to the interface, for example As((*io.Reader)(nil)).
 func As(interfacePointer any) ProviderOption {
@@ -258,6 +289,9 @@ func registerProvider(constructor any, decorator bool, override bool, options ..
 			if err := option.applyProvider(&item); err != nil {
 				return err
 			}
+		}
+		if item.ownsClose && item.scope != ApplicationScope {
+			return fmt.Errorf("%w: WithClose requires application scope, not Transient", ErrInvalidProvider)
 		}
 		builder.providers = append(builder.providers, item)
 		return nil

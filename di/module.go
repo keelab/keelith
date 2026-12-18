@@ -1,3 +1,8 @@
+// [INPUT]: 读取构造函数签名、模块声明和提供者选项。
+// [OUTPUT]: 提供模块注册接口，校验绑定和资源所有权。
+// [POS]: 在构图前为 build.go 确定提供者契约。
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+
 package di
 
 import (
@@ -117,14 +122,14 @@ func Export(typePointer any) Option { return ExportNamed(typePointer, "") }
 // ExportNamed exposes a qualified binding from this module to its parent.
 func ExportNamed(typePointer any, name string) Option {
 	return optionFunc(func(builder *moduleBuilder) error {
-		typeOf := reflect.TypeOf(typePointer)
-		if typeOf == nil || typeOf.Kind() != reflect.Pointer {
-			return fmt.Errorf("%w: Export requires a pointer to type", ErrInvalidModule)
+		typeOf, err := bindingType(typePointer, "Export")
+		if err != nil {
+			return err
 		}
 		if strings.TrimSpace(name) != name {
 			return fmt.Errorf("%w: invalid export qualifier %q", ErrInvalidModule, name)
 		}
-		builder.exports = append(builder.exports, key{typeOf: typeOf.Elem(), name: name})
+		builder.exports = append(builder.exports, key{typeOf: typeOf, name: name})
 		return nil
 	})
 }

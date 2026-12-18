@@ -1,3 +1,8 @@
+// [INPUT]: 读取模块绑定、构造函数和资源所有权声明。
+// [OUTPUT]: Build 构造根对象，Graph.Close 逆序释放资源。
+// [POS]: 构图失败与正常关闭共用 Cleanup 栈。
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+
 package di
 
 import (
@@ -43,8 +48,9 @@ type builder struct {
 	imports      map[scopedKey]scopedKey
 	rootModules  []string
 	instances    map[*provider]*instance
-	visiting     []scopedKey
+	visiting     []resolution
 	cleanups     []Cleanup
+	built        bool
 	components   []app.Component
 	descriptions map[*provider]*ProviderDescription
 	lazyMu       sync.Mutex
@@ -84,6 +90,7 @@ func Build[T any](ctx context.Context, modules ...Module) (*Graph, T, error) {
 		components:  append([]app.Component(nil), builder.components...),
 		cleanups:    append([]Cleanup(nil), builder.cleanups...),
 	}
+	builder.built = true
 	return graph, root, nil
 }
 
@@ -96,6 +103,7 @@ func newBuilder(ctx context.Context, modules []Module) (*builder, error) {
 	providers := make([]provider, 0)
 	pendingOverrides := make([]scopedKey, 0)
 	modulesByName := make(map[string]Module)
+	postorder := make([]Module, 0)
 	var collect func(Module) error
 	collect = func(module Module) error {
 		if previous, exists := modulesByName[module.name]; exists {
@@ -111,6 +119,7 @@ func newBuilder(ctx context.Context, modules []Module) (*builder, error) {
 				return err
 			}
 		}
+		postorder = append(postorder, module)
 		return nil
 	}
 	for index, module := range modules {
@@ -179,23 +188,8 @@ func newBuilder(ctx context.Context, modules []Module) (*builder, error) {
 		}
 		base.decorators = append(base.decorators, item)
 	}
-	for _, module := range modulesByName {
-		for _, child := range module.includes {
-			for _, exported := range child.exports {
-				visible := scopedKey{module: module.name, key: exported}
-				if previous, duplicate := result.imports[visible]; duplicate {
-					return nil, fmt.Errorf(
-						"%w: module %s imports %s from %s and %s",
-						ErrDuplicateProvider,
-						module.name,
-						exported,
-						previous.module,
-						child.name,
-					)
-				}
-				result.imports[visible] = scopedKey{module: child.name, key: exported}
-			}
-		}
+	if err := result.connectModules(postorder); err != nil {
+		return nil, err
 	}
 	for _, overridden := range pendingOverrides {
 		importedKey, imported := result.imports[overridden]
@@ -215,17 +209,18 @@ func newBuilder(ctx context.Context, modules []Module) (*builder, error) {
 			)
 		}
 	}
-	for _, module := range modulesByName {
-		for _, exported := range module.exports {
-			if _, exists := result.lookup(module.name, exported); !exists {
-				return nil, fmt.Errorf("%w: module %s exports missing %s", ErrMissingProvider, module.name, exported)
-			}
-		}
-	}
 	return result, nil
 }
 
 func (builder *builder) resolveRoot(required key) (reflect.Value, error) {
+	selected, err := builder.rootBinding(required)
+	if err != nil {
+		return reflect.Value{}, err
+	}
+	return builder.resolveBinding(selected, ApplicationScope)
+}
+
+func (builder *builder) rootBinding(required key) (*binding, error) {
 	var selected scopedKey
 	for _, module := range builder.rootModules {
 		candidate, exists := builder.lookup(module, required)
@@ -233,7 +228,7 @@ func (builder *builder) resolveRoot(required key) (reflect.Value, error) {
 			continue
 		}
 		if selected.module != "" {
-			return reflect.Value{}, fmt.Errorf(
+			return nil, fmt.Errorf(
 				"%w: root %s is visible from %s and %s",
 				ErrDuplicateProvider,
 				required,
@@ -244,29 +239,22 @@ func (builder *builder) resolveRoot(required key) (reflect.Value, error) {
 		selected = candidate
 	}
 	if selected.module == "" {
-		return reflect.Value{}, fmt.Errorf("%w: root %s", ErrMissingProvider, required)
+		return nil, fmt.Errorf("%w: root %s", ErrMissingProvider, required)
 	}
-	return builder.resolveScoped(selected, ApplicationScope)
+	return builder.bindings[selected], nil
 }
 
 func (builder *builder) lookup(module string, required key) (scopedKey, bool) {
-	local := scopedKey{module: module, key: required}
-	if builder.bindings[local] != nil {
-		return local, true
-	}
-	imported, exists := builder.imports[local]
-	if !exists {
-		return scopedKey{}, false
-	}
+	current := scopedKey{module: module, key: required}
 	for {
-		if builder.bindings[imported] != nil {
-			return imported, true
+		if builder.bindings[current] != nil {
+			return current, true
 		}
-		next, ok := builder.imports[imported]
+		next, ok := builder.imports[current]
 		if !ok {
 			return scopedKey{}, false
 		}
-		imported = next
+		current = next
 	}
 }
 
@@ -286,31 +274,40 @@ func (builder *builder) resolveScoped(required scopedKey, consumerScope Scope) (
 	if binding == nil {
 		return reflect.Value{}, fmt.Errorf("%w: %s/%s", ErrMissingProvider, required.module, required.key)
 	}
-	return builder.resolveBinding(required, binding, consumerScope)
+	return builder.resolveBinding(binding, consumerScope)
 }
 
-func (builder *builder) resolveBinding(
-	required scopedKey,
-	binding *binding,
-	consumerScope Scope,
-) (reflect.Value, error) {
-	if consumerScope == ApplicationScope && binding.provider.scope == TransientScope {
-		return reflect.Value{}, fmt.Errorf(
-			"%w: application provider captures transient %s/%s",
-			ErrScopeViolation,
-			required.module,
-			required.key,
-		)
+// 同一 Out 的多个输出共享构造锁。装饰器运行时，构造锁已释放。
+type resolution struct {
+	binding    *binding
+	decorating bool
+}
+
+func (builder *builder) enter(next *binding, scope Scope) error {
+	item := next.provider
+	output := item.outputs[next.output]
+	if scope == ApplicationScope && item.scope == TransientScope {
+		return fmt.Errorf("%w: application provider captures transient %s/%s", ErrScopeViolation, item.module, output)
 	}
-	if slices.Contains(builder.visiting, required) {
-		cycle := append(append([]scopedKey(nil), builder.visiting...), required)
-		parts := make([]string, len(cycle))
-		for index := range cycle {
-			parts[index] = cycle[index].module + "/" + cycle[index].key.String()
+	for _, active := range builder.visiting {
+		if active.binding == next || (!active.decorating && active.binding.provider == item) {
+			parts := make([]string, 0, len(builder.visiting)+1)
+			for _, step := range builder.visiting {
+				b := step.binding
+				parts = append(parts, b.provider.module+"/"+b.provider.outputs[b.output].String())
+			}
+			parts = append(parts, item.module+"/"+output.String())
+			return fmt.Errorf("%w: %s", ErrDependencyCycle, strings.Join(parts, " -> "))
 		}
-		return reflect.Value{}, fmt.Errorf("%w: %s", ErrDependencyCycle, strings.Join(parts, " -> "))
 	}
-	builder.visiting = append(builder.visiting, required)
+	builder.visiting = append(builder.visiting, resolution{binding: next})
+	return nil
+}
+
+func (builder *builder) resolveBinding(binding *binding, consumerScope Scope) (reflect.Value, error) {
+	if err := builder.enter(binding, consumerScope); err != nil {
+		return reflect.Value{}, err
+	}
 	defer func() { builder.visiting = builder.visiting[:len(builder.visiting)-1] }()
 	if binding.provider.scope == ApplicationScope {
 		binding.result.mu.Lock()
@@ -323,9 +320,10 @@ func (builder *builder) resolveBinding(
 	if err != nil {
 		return reflect.Value{}, err
 	}
+	builder.visiting[len(builder.visiting)-1].decorating = true
 	value := values[binding.output]
 	for _, decorator := range binding.decorators {
-		value, err = builder.constructDecorator(decorator, required.key, value)
+		value, err = builder.constructDecorator(decorator, binding.provider.outputs[binding.output], value)
 		if err != nil {
 			return reflect.Value{}, err
 		}
@@ -493,9 +491,7 @@ func (builder *builder) resolveIn(module string, parameter reflect.Type, scope S
 			bindings := builder.groups[scopedKey{module: module, key: key{typeOf: field.Type.Elem(), group: group}}]
 			slice := reflect.MakeSlice(field.Type, 0, len(bindings))
 			for _, binding := range bindings {
-				value, buildErr := builder.resolveBinding(
-					scopedKey{module: binding.provider.module, key: key{typeOf: field.Type.Elem(), group: group}}, binding, scope,
-				)
+				value, buildErr := builder.resolveBinding(binding, scope)
 				if buildErr != nil {
 					return reflect.Value{}, buildErr
 				}
@@ -516,36 +512,40 @@ func (builder *builder) resolveIn(module string, parameter reflect.Type, scope S
 	return result, nil
 }
 
-func (builder *builder) lazyValue(module string, parameter reflect.Type, scope Scope) (reflect.Value, error) {
+func (builder *builder) lazyBinding(module string, parameter reflect.Type) (*binding, error) {
 	descriptor := reflect.New(parameter).Elem().Interface().(lazyDescriptor)
 	required := key{typeOf: descriptor.dependencyType()}
 	resolved, exists := builder.lookup(module, required)
 	if !exists {
-		return reflect.Value{}, fmt.Errorf("%w: %s", ErrMissingProvider, required)
+		return nil, fmt.Errorf("%w: module %s requires lazy dependency %s", ErrMissingProvider, module, required)
 	}
 	binding := builder.bindings[resolved]
 	if providerOwnsLifecycle(binding.provider) {
-		return reflect.Value{}, fmt.Errorf(
-			"%w: lazy provider %s owns lifecycle",
-			ErrInvalidProvider,
-			binding.provider.displayName,
-		)
+		return nil, fmt.Errorf("%w: lazy provider %s owns lifecycle", ErrInvalidProvider, binding.provider.displayName)
 	}
 	for _, decorator := range binding.decorators {
 		if providerOwnsLifecycle(decorator) {
-			return reflect.Value{}, fmt.Errorf("%w: lazy decorator %s owns lifecycle", ErrInvalidProvider, decorator.displayName)
+			return nil, fmt.Errorf("%w: lazy decorator %s owns lifecycle", ErrInvalidProvider, decorator.displayName)
 		}
+	}
+	return binding, nil
+}
+
+func (builder *builder) lazyValue(module string, parameter reflect.Type, scope Scope) (reflect.Value, error) {
+	binding, err := builder.lazyBinding(module, parameter)
+	if err != nil {
+		return reflect.Value{}, err
 	}
 	result := reflect.New(parameter).Elem()
 	resolverField := result.FieldByName("Resolver")
 	resolver := reflect.MakeFunc(resolverField.Type(), func(_ []reflect.Value) []reflect.Value {
 		builder.lazyMu.Lock()
 		defer builder.lazyMu.Unlock()
-		value, err := builder.resolveScoped(resolved, scope)
+		value, err := builder.resolveBinding(binding, scope)
 		errValue := reflect.Zero(errorType)
 		if err != nil {
 			errValue = reflect.ValueOf(err)
-			value = reflect.Zero(required.typeOf)
+			value = reflect.Zero(resolverField.Type().Out(0))
 		}
 		return []reflect.Value{value, errValue}
 	})

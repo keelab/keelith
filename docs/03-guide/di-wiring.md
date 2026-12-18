@@ -1,152 +1,82 @@
-# 依赖注入与静态 Wiring
+# 依赖注入与 Wiring
 
-随着微服务代码规模的增长，构造函数和依赖项会变得越来越庞杂。若采用运行时反射（如 Uber Dig / FX），不仅会拖慢启动速度，更会导致依赖缺失或类型不匹配等问题只能在生产运行时爆发。
+**生成了 Go 文件，不代表构造函数已经静态连接。** 判断依据是入口实际调用了什么。
 
-Keelith 引入了**编译期静态依赖注入（Compile-time Static DI）**体系：
-- 采用纯原生的 Go 构造函数。
-- 遵循 **Module（模块化）** 与 **Information Hiding（信息隐藏）** 原则：私有实现仅在模块内部可见，只向外 `Export` 最小接口。
-- 通过 CLI 工具静态扫描并生成确定的 `wiring.go` 代码，不依赖任何黑盒反射。
+| 方式 | 校验时机 | 执行行为与用途 |
+| --- | --- | --- |
+| `di.Build[T]` | `di.Validate[T]` 可预检依赖，`Build` 在运行时解析 | 反射调用构造函数，适合按模块组合、覆盖和共享资源 |
+| `di.GenerateBootstrapGo` | 编译器检查包装函数及根类型 | `runtime-bootstrap`，仍由 `di.Build` 构图 |
+| `di.GenerateManifestGo` | 生成时校验图描述 | 写入 Go 字符串常量，用于漂移检查和诊断，不执行装配 |
+| 独立 CLI 的静态 Wiring | 编译器检查每个直接调用的签名 | `static-wiring`，按生成的代码调用构造函数；连接失败等错误仍在运行时返回 |
 
----
+## 同一个根对象的四种写法
 
-## 1. 核心概念：Module、Provide 与 Export
-
-在 Keelith `di` 体系中，一个业务域被封装为一个 `di.Module`：
+假设包 `demo` 中的 `NewRepo()` 返回 `*Repo`，`NewServer(*Repo)` 返回 `*Server`。
 
 ```go
-package task
-
-import (
-	"github.com/keelab/keelith/di"
-	taskv1 "example.com/task/api/task/v1"
-	"example.com/task/internal/biz"
-	"example.com/task/internal/data"
-	"example.com/task/internal/service"
-)
-
-// TaskModule 声明了任务域的完整依赖组装规则
-var TaskModule = di.MustModule("task",
-	// 1. 注册数据持久化实现（作为私有组件，不对外暴露具体结构体）
-	di.Provide(data.NewTaskRepo, di.As((*biz.TaskRepo)(nil))),
-
-	// 2. 注册核心领域用例
-	di.Provide(biz.NewTaskUseCase),
-
-	// 3. 注册服务接口实现，并声明其实现了 Protobuf 契约接口
-	di.Provide(service.NewTaskService, di.As((*taskv1.TaskServiceKeelithServer)(nil))),
-
-	// 4. 显式导出对外接口（只有被 Export 的接口才能被外部模块或 main 组合根导入）
-	di.Export((*taskv1.TaskServiceKeelithServer)(nil)),
-)
+var Module = di.MustModule("server", di.Provide(NewRepo), di.Provide(NewServer))
 ```
 
-### 1.1 `di.As`：接口绑定与依赖倒置
-通过 `di.As((*InterfaceType)(nil))`，Keelith 将某个具体的结构体构造函数（如 `data.NewTaskRepo`）与领域层接口（`biz.TaskRepo`）绑定在一起，保证业务层永远只依赖抽象接口。
+**运行时 DI**：`Validate` 不创建资源，也不保证构造函数执行成功。运行时由调用方关闭图，或将图交给应用的 `keelith.WithGraph`。
 
-### 1.2 `di.Export`：严格的信息隐藏边界
-这是 Keelith DI 的一大特色：**未经 `Export` 声明的类型属于模块内部私有状态**。
-例如，存储层的 PostgreSQL 实现或 Redis 客户端只在当前 Module 内流转；外部应用只能获取到最终生成的契约 Server。这样，即使底层将存储从 MySQL 替换为 MongoDB，整个应用的组装图依然保持干净稳定。
+```go
+desc, err := di.Validate[*Server](Module)
+if err != nil { return err }
+graph, server, err := di.Build[*Server](ctx, Module)
+if err != nil { return err }
+// 使用 server，退出时调用 graph.Close(ctx)。
+```
 
----
+**类型化 bootstrap**：调用 `di.GenerateBootstrapGo(di.BootstrapSpec{Package: "demo", Function: "Wire", Root: "*Server", Module: "Module"})`，检查返回的错误，将源码写入同一个包。生成的入口如下：
 
-## 2. 声明式配置：`keelith.project.json`
-
-Keelith CLI 通过项目根目录的声明文件感知工程结构：
-
-```json
-{
-  "$schema": "https://keelith.dev/schema/v1/project.json",
-  "name": "task-service",
-  "modules": [
-    "example.com/task/internal/data",
-    "example.com/task/internal/biz",
-    "example.com/task/internal/service"
-  ],
-  "roots": [
-    "example.com/task/cmd/task-service"
-  ]
+```go
+// Keelith-Wiring-Mode: runtime-bootstrap
+func Wire(ctx context.Context) (*di.Graph, *Server, error) {
+    return di.Build[*Server](ctx, Module)
 }
 ```
 
----
+**Manifest**：`di.GenerateManifestGo("demo", "Manifest", desc)` 将上面的图描述嵌入 `const Manifest`。只生成这个文件不会创建 `Wire`，也不会改变已有入口的装配方式。
 
-## 3. CLI 静态生成与依赖校验
+**静态 Wiring**：下面是等价的最小直接调用链。它不读取 `Module`。
 
-使用 `keelith-cli` 可以自动化生成并校验依赖注入代码：
+```go
+func Static() *Server {
+    repo := NewRepo()
+    return NewServer(repo)
+}
+```
+
+独立的 `keelith-cli` 在 `service` 模板中通过 `keelith x wiring sync` 生成 `internal/keelithgen/application.keelith.gen.go`。`NewApplication` 委托同包的 `newApplication` 直接调用业务构造函数和 `keelith.New`。`dependency-graph.json` 是图描述，不是装配入口。
+
+## 在 CI 中检查装配模式
+
+在包含 `cmd/keelith-check` 的 Keelith 源码根目录构建工具：
 
 ```bash
-# 1. 静态分析依赖拓扑，并在 cmd/task-service/ 下生成 wiring.go
-keelith wiring sync
-
-# 2. 校验依赖图是否存在环形依赖 (Cycle) 或未导出的私有接口泄露
-keelith wiring check
-
-# 3. 严格验证全链路完整性
-keelith wiring verify
-
-# 4. 导出可视化依赖图 (DOT 格式)
-keelith wiring graph --format dot > di_graph.dot
+go build -o /tmp/keelith-check ./cmd/keelith-check
 ```
 
-生成的 `wiring.go` 是标准的、易于排查的普通 Go 代码，直接将各层对象按拓扑顺序初始化并连接。
+切换到业务模块根目录。假设上述入口位于 `./demo`，只有 manifest 的包位于 `./manifestonly`。以下各行独立执行：
 
----
-
-## 4. 接入 Keelith 组合根
-
-在 `cmd/task-service/main.go` 中，将静态生成的依赖图传入 `keelith.New`：
-
-```go
-package main
-
-import (
-	"context"
-	"github.com/keelab/keelith"
-	taskv1 "example.com/task/api/task/v1"
-)
-
-func main() {
-	// 1. 初始化由 keelith wiring 生成的依赖图
-	graph, cleanup, err := InitializeGraph()
-	if err != nil {
-		panic(err)
-	}
-	defer cleanup()
-
-	// 2. 从 graph 中获取导出的服务契约
-	taskServer := graph.TaskServer()
-	binding := taskv1.NewTaskServiceBinding(taskServer)
-
-	// 3. 启动应用
-	app, err := keelith.New(
-		keelith.WithName("task-service"),
-		keelith.WithHTTP("127.0.0.1:8080"),
-		keelith.WithGRPC("127.0.0.1:9090"),
-		keelith.WithServices(binding),
-		// 将 DI Graph 的组件生命周期纳管进 Keelith
-		keelith.WithGraph(graph),
-	)
-	if err != nil {
-		panic(err)
-	}
-
-	_ = app.Run(context.Background())
-}
+```bash
+/tmp/keelith-check -wiring Wire ./demo                   # runtime-bootstrap，退出 0
+/tmp/keelith-check --require-static ./demo               # 默认检查 Wire，退出 1
+/tmp/keelith-check -wiring Static --require-static ./demo # static-wiring，退出 0
+/tmp/keelith-check --require-static ./manifestonly       # 找不到入口，unknown，退出 1
+# 独立 CLI 的 service 模板：
+/tmp/keelith-check -wiring NewApplication --require-static ./internal/keelithgen
 ```
 
----
+每次检查一个包中的一个顶层函数。标准输出格式为 `entry=包路径.函数名 mode=模式`，失败原因写入标准错误。检查器使用 Go 类型信息和 SSA 追踪同包调用，包括别名、泛型和立即执行的闭包。它不执行应用，也不把文件名、注释或 manifest 当作静态装配的证明。
 
-## 5. 依赖拓扑防环与失败回滚 (Rollback Safety)
-
-在系统启动阶段，如果某个依赖对象的构造函数返回了 `error`（例如数据库配置错误）：
-1. **拓扑防环**：Keelith 在编译和初始化阶段构建有向无环图（DAG）。一旦检测到 `A -> B -> A` 的环形引用，直接拒绝编译并高亮循环路径。
-2. **自动 Cleanup 回滚**：如果第 4 个组件构造失败，Keelith 会按照**严格相反的顺序**，自动触发前 3 个已创建对象的 `Close / Cleanup` 回滚逻辑，杜绝打开的文件句柄或连接池泄露。
-
----
+- 调用链到达 `di.Build` 或 `di.BuildRoots` 时，报告 `runtime-bootstrap`。只有显式要求静态装配时才拒绝它。
+- 静态检查要求成功路径的首个返回值可追溯到 `New…` 或 `new…` 具名构造函数。它允许生成代码在 `defer` 中调用清理栈。
+- 未找到入口、动态分派、反射调用、调用可能依赖 `di` 的外部包，或无法确认根对象来源时，报告 `unknown` 并退出 1。检查器不展开外部包的函数体，不替代集成测试。
 
 ## 模块边界：向下传输入，向上导出结果
 
-`di.Provide` 注册构造函数。`di.As((*Repository)(nil))` 将结果绑定到接口。普通结果用 `di.Export` 或 `di.ExportNamed` 显式公开，未导出的 DAO 仍属于子模块。分组贡献需要用 `di.ExportGroup` 显式再导出，父模块才能读到。
+`di.Provide` 注册构造函数。`di.As((*Repository)(nil))` 将结果绑定到接口。普通结果用 `di.Export` 或 `di.ExportNamed` 显式公开，未导出的 DAO 仍属于子模块。
 
 ```go
 type services struct {
@@ -164,6 +94,7 @@ func feature(name string) di.Module {
 }
 
 var root = di.MustModule("root",
+    di.Provide(NewPool),
     di.IncludeWith(feature("a"), di.FromParent((**Pool)(nil))),
     di.IncludeWith(feature("b"), di.FromParent((**Pool)(nil))),
     di.Provide(func(in services) []string { return in.Names }),

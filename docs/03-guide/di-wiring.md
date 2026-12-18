@@ -74,6 +74,8 @@ go build -o /tmp/keelith-check ./cmd/keelith-check
 - 静态检查要求成功路径的首个返回值可追溯到 `New…` 或 `new…` 具名构造函数。它允许生成代码在 `defer` 中调用清理栈。
 - 未找到入口、动态分派、反射调用、调用可能依赖 `di` 的外部包，或无法确认根对象来源时，报告 `unknown` 并退出 1。检查器不展开外部包的函数体，不替代集成测试。
 
+组件的字符串依赖另用 [`-components` 检查](../04-components/lifecycle.md#4-构建期组件拓扑检查)。
+
 ## 模块边界：向下传输入，向上导出结果
 
 `di.Provide` 注册构造函数。`di.As((*Repository)(nil))` 将结果绑定到接口。普通结果用 `di.Export` 或 `di.ExportNamed` 显式公开，未导出的 DAO 仍属于子模块。

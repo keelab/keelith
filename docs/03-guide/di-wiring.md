@@ -141,3 +141,30 @@ func main() {
 在系统启动阶段，如果某个依赖对象的构造函数返回了 `error`（例如数据库配置错误）：
 1. **拓扑防环**：Keelith 在编译和初始化阶段构建有向无环图（DAG）。一旦检测到 `A -> B -> A` 的环形引用，直接拒绝编译并高亮循环路径。
 2. **自动 Cleanup 回滚**：如果第 4 个组件构造失败，Keelith 会按照**严格相反的顺序**，自动触发前 3 个已创建对象的 `Close / Cleanup` 回滚逻辑，杜绝打开的文件句柄或连接池泄露。
+
+---
+
+## 模块边界：向上导出结果
+
+`di.Provide` 注册构造函数。`di.As((*Repository)(nil))` 将结果绑定到接口。普通结果用 `di.Export` 或 `di.ExportNamed` 显式公开，未导出的 DAO 仍属于子模块。分组贡献需要用 `di.ExportGroup` 显式再导出，父模块才能读到。
+
+```go
+type services struct {
+    di.In
+    Names []string `di:",group=services"`
+}
+
+func feature(name string) di.Module {
+    return di.MustModule(name,
+        di.Provide(func() string { return name }, di.Grouped("services")),
+        di.ExportGroup((*string)(nil), "services"),
+    )
+}
+
+var root = di.MustModule("root",
+    di.Include(feature("a"), feature("b")),
+    di.Provide(func(in services) []string { return in.Names }),
+)
+```
+
+`di.Build[[]string](ctx, root)` 返回的分组为 `[a b]`。分组按元素类型和组名匹配。本地贡献在前，子模块贡献按 `Include` 顺序追加。没有可见贡献时，消费者得到空切片。声明 `ExportGroup` 却没有对应贡献时，校验失败。向更高一层公开时必须逐层导出。

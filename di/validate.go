@@ -1,183 +1,117 @@
+// [INPUT]: 读取模块连接后的根绑定、分组成员和构造签名。
+// [OUTPUT]: Validate 不执行构造函数，返回可达提供者或依赖错误。
+// [POS]: 与 Build 共用可见性、作用域、环路检查和图描述。
+// [PROTOCOL]: Update this header on change, then check AGENTS.md
+
 package di
 
 import (
 	"context"
 	"fmt"
 	"reflect"
-	"sort"
-	"strings"
 )
 
 // Validate checks that root T is reachable without constructing providers.
 func Validate[T any](modules ...Module) (Description, error) {
-	root := reflect.TypeOf((*T)(nil)).Elem()
+	root := reflect.TypeFor[T]()
 	builder, err := newBuilder(context.Background(), modules)
 	if err != nil {
 		return Description{}, err
 	}
-	description := Description{Root: root.String()}
-	visited := make(map[scopedKey]bool)
-	visiting := make([]scopedKey, 0)
-	var visit func(scopedKey, Scope) error
-	visit = func(required scopedKey, consumerScope Scope) error {
-		binding := builder.bindings[required]
-		if binding == nil {
-			return fmt.Errorf("%w: %s/%s", ErrMissingProvider, required.module, required.key)
-		}
-		if consumerScope == ApplicationScope && binding.provider.scope == TransientScope {
-			return fmt.Errorf(
-				"%w: application provider captures transient %s/%s",
-				ErrScopeViolation,
-				required.module,
-				required.key,
-			)
-		}
-		for _, active := range visiting {
-			if active == required {
-				cycle := append(append([]scopedKey(nil), visiting...), required)
-				parts := make([]string, len(cycle))
-				for index := range cycle {
-					parts[index] = cycle[index].module + "/" + cycle[index].key.String()
-				}
-				return fmt.Errorf("%w: %s", ErrDependencyCycle, strings.Join(parts, " -> "))
-			}
-		}
-		if visited[required] {
-			return nil
-		}
-		visiting = append(visiting, required)
-		item := binding.provider
-		providerDescription := staticProviderDescription(item)
-		for inputIndex := 0; item.function != nil && inputIndex < item.function.NumIn(); inputIndex++ {
-			parameter := item.function.In(inputIndex)
-			if parameter == contextType {
-				continue
-			}
-			if parameter.Kind() == reflect.Struct && embedsMarker(parameter, inType) {
-				for fieldIndex := 0; fieldIndex < parameter.NumField(); fieldIndex++ {
-					field := parameter.Field(fieldIndex)
-					if field.Anonymous && field.Type == inType {
-						continue
-					}
-					name, group, optional, parseErr := parseTag(field.Tag.Get("di"))
-					if parseErr != nil {
-						return parseErr
-					}
-					if group != "" {
-						if field.Type.Kind() != reflect.Slice {
-							return fmt.Errorf("%w: group field %s must be a slice", ErrInvalidProvider, field.Name)
-						}
-						groupKey := scopedKey{
-							module: item.module,
-							key:    key{typeOf: field.Type.Elem(), group: group},
-						}
-						for _, groupBinding := range builder.groups[groupKey] {
-							required := scopedKey{
-								module: groupBinding.provider.module,
-								key:    groupBinding.provider.outputs[groupBinding.output],
-							}
-							if visitErr := visit(required, item.scope); visitErr != nil {
-								return visitErr
-							}
-						}
-						continue
-					}
-					dependency := key{typeOf: field.Type, name: name}
-					resolved, exists := builder.lookup(item.module, dependency)
-					if optional && !exists {
-						continue
-					}
-					if !exists {
-						return fmt.Errorf("%w: module %s requires %s", ErrMissingProvider, item.module, dependency)
-					}
-					if visitErr := visit(resolved, item.scope); visitErr != nil {
-						return visitErr
-					}
-				}
-				continue
-			}
-			if parameter.Implements(reflect.TypeOf((*lazyDescriptor)(nil)).Elem()) {
-				descriptor := reflect.New(parameter).Elem().Interface().(lazyDescriptor)
-				resolved, exists := builder.lookup(item.module, key{typeOf: descriptor.dependencyType()})
-				if !exists {
-					return fmt.Errorf("%w: lazy dependency", ErrMissingProvider)
-				}
-				if visitErr := visit(resolved, item.scope); visitErr != nil {
-					return visitErr
-				}
-				continue
-			}
-			resolved, exists := builder.lookup(item.module, key{typeOf: parameter})
-			if !exists {
-				return fmt.Errorf("%w: module %s requires %s", ErrMissingProvider, item.module, parameter)
-			}
-			if visitErr := visit(resolved, item.scope); visitErr != nil {
-				return visitErr
-			}
-		}
-		for _, decorator := range binding.decorators {
-			for inputIndex := 0; inputIndex < decorator.function.NumIn(); inputIndex++ {
-				parameter := decorator.function.In(inputIndex)
-				if parameter == contextType || parameter == required.key.typeOf {
-					continue
-				}
-				resolved, exists := builder.lookup(decorator.module, key{typeOf: parameter})
-				if !exists {
-					return fmt.Errorf("%w: decorator dependency", ErrMissingProvider)
-				}
-				if visitErr := visit(resolved, decorator.scope); visitErr != nil {
-					return fmt.Errorf("decorator %s parameter %d: %w", decorator.displayName, inputIndex, visitErr)
-				}
-			}
-			description.Providers = append(description.Providers, staticProviderDescription(decorator))
-		}
-		visiting = visiting[:len(visiting)-1]
-		visited[required] = true
-		description.Providers = append(description.Providers, providerDescription)
-		return nil
-	}
-	rootKey := key{typeOf: root}
-	var resolvedRoot scopedKey
-	for _, module := range builder.rootModules {
-		if candidate, exists := builder.lookup(module, rootKey); exists {
-			resolvedRoot = candidate
-			break
-		}
-	}
-	if resolvedRoot.module == "" {
-		return Description{}, fmt.Errorf("%w: root %s", ErrMissingProvider, root)
-	}
-	if err := visit(resolvedRoot, ApplicationScope); err != nil {
+	resolvedRoot, err := builder.rootBinding(key{typeOf: root})
+	if err != nil {
 		return Description{}, err
 	}
-	sort.Slice(description.Providers, func(i, j int) bool {
-		return description.Providers[i].ID < description.Providers[j].ID
-	})
-	return describeEdges(description), nil
+	if err := builder.validateBinding(resolvedRoot, ApplicationScope, make(map[*binding]bool)); err != nil {
+		return Description{}, err
+	}
+	return builder.description(root), nil
 }
 
-func staticProviderDescription(item *provider) ProviderDescription {
-	scope := "application"
-	if item.scope == TransientScope {
-		scope = "transient"
+func (builder *builder) validateBinding(binding *binding, scope Scope, visited map[*binding]bool) error {
+	if err := builder.enter(binding, scope); err != nil {
+		return err
 	}
-	description := ProviderDescription{
-		ID:        item.module + ":" + item.displayName,
-		Module:    item.module,
-		Type:      item.outputs[0].typeOf.String(),
-		Name:      item.outputs[0].name,
-		Group:     item.outputs[0].group,
-		Scope:     scope,
-		State:     "registered",
-		Decorator: item.decorator,
-		Override:  item.override,
+	defer func() { builder.visiting = builder.visiting[:len(builder.visiting)-1] }()
+	if visited[binding] {
+		return nil
 	}
-	if item.function != nil {
-		for index := 0; index < item.function.NumIn(); index++ {
-			if item.function.In(index) != contextType {
-				description.Dependencies = append(description.Dependencies, item.function.In(index).String())
+	if err := builder.validateInputs(binding.provider, nil, visited); err != nil {
+		return err
+	}
+	builder.visiting[len(builder.visiting)-1].decorating = true
+	for _, decorator := range binding.decorators {
+		if err := builder.validateInputs(decorator, binding.provider.outputs[binding.output].typeOf, visited); err != nil {
+			return fmt.Errorf("decorator %s: %w", decorator.displayName, err)
+		}
+	}
+	visited[binding] = true
+	return nil
+}
+
+func (builder *builder) validateInputs(item *provider, decorated reflect.Type, visited map[*binding]bool) error {
+	builder.providerDescription(item)
+	if item.function == nil {
+		return nil
+	}
+	visit := func(required key, optional bool) error {
+		resolved, exists := builder.lookup(item.module, required)
+		if !exists {
+			if optional {
+				return nil
+			}
+			return fmt.Errorf("%w: module %s requires %s", ErrMissingProvider, item.module, required)
+		}
+		return builder.validateBinding(builder.bindings[resolved], item.scope, visited)
+	}
+	for parameter := range item.function.Ins() {
+		switch {
+		case parameter == contextType:
+			continue
+		case parameter == decorated:
+			// 与 invoke 一致，只有首个同类型参数接收被装饰的值。
+			decorated = nil
+		case parameter.Kind() == reflect.Struct && embedsMarker(parameter, inType):
+			for field := range parameter.Fields() {
+				if field.Anonymous && field.Type == inType {
+					continue
+				}
+				if !field.IsExported() {
+					return fmt.Errorf("%w: In field %s is not exported", ErrInvalidProvider, field.Name)
+				}
+				name, group, optional, err := parseTag(field.Tag.Get("di"))
+				if err != nil {
+					return err
+				}
+				if group == "" {
+					if err := visit(key{typeOf: field.Type, name: name}, optional); err != nil {
+						return err
+					}
+					continue
+				}
+				if field.Type.Kind() != reflect.Slice {
+					return fmt.Errorf("%w: group field %s must be a slice", ErrInvalidProvider, field.Name)
+				}
+				groupKey := scopedKey{module: item.module, key: key{typeOf: field.Type.Elem(), group: group}}
+				for _, member := range builder.groups[groupKey] {
+					if err := builder.validateBinding(member, item.scope, visited); err != nil {
+						return err
+					}
+				}
+			}
+		case parameter.Implements(reflect.TypeFor[lazyDescriptor]()):
+			lazy, err := builder.lazyBinding(item.module, parameter)
+			if err != nil {
+				return err
+			}
+			if err := builder.validateBinding(lazy, item.scope, visited); err != nil {
+				return err
+			}
+		default:
+			if err := visit(key{typeOf: parameter}, false); err != nil {
+				return err
 			}
 		}
 	}
-	return description
+	return nil
 }

@@ -48,6 +48,8 @@ type Module struct {
 	providers []provider
 	includes  []Module
 	exports   []key
+	requires  []key
+	inputs    []key
 }
 
 // Name returns the stable module name.
@@ -67,6 +69,7 @@ type moduleBuilder struct {
 	providers []provider
 	includes  []Module
 	exports   []key
+	requires  []key
 }
 
 // NewModule validates and creates an immutable module.
@@ -88,6 +91,7 @@ func NewModule(name string, options ...Option) (Module, error) {
 		providers: append([]provider(nil), builder.providers...),
 		includes:  append([]Module(nil), builder.includes...),
 		exports:   append([]key(nil), builder.exports...),
+		requires:  append([]key(nil), builder.requires...),
 	}, nil
 }
 

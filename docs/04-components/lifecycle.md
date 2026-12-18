@@ -29,11 +29,15 @@ type Server interface {
 ```go
 type Component interface {
     Name() string
-    Dependencies() []string
     Start(context.Context) error
     Stop(context.Context) error
 }
+
+type DependencyProvider interface {
+    Dependencies() []string
+}
 ```
+`DependencyProvider` 是可选接口。`app.ComponentFunc` 通过 `DependsOn` 声明依赖。未实现该接口的组件没有前置依赖。
 
 ---
 
@@ -163,3 +167,24 @@ func main() {
 > [!TIP]
 > **Draining 阶段的生产价值**：
 > 在 Kubernetes 滚动更新时，Pod 从收到 Terminating 信号到 Endpoint 从集群负载均衡上摘除需要数十毫秒至数秒的网络同步时间。Keelith 进入 `DRAINING` 阶段会立刻使 `/readyz` 返回 503，使外部流量切断生效，同时内部 Server 仍保持连接为老请求服务，真正做到零报错滚动更新。
+
+## 4. 构建期组件拓扑检查
+
+`go build` 不会执行 `app.New` 的拓扑校验。先从 Keelith 源码构建检查器，再在业务模块中运行，无需启动应用：
+
+```bash
+# Keelith 源码根目录
+go build -o /tmp/keelith-check ./cmd/keelith-check
+# 业务模块根目录
+/tmp/keelith-check -components ./...
+```
+
+检查器合并同一次 `app.New` 调用中的所有 `app.WithComponents`，不同调用互不补充。它从 `app.ComponentFunc` 字面量提取名称和依赖，支持字符串常量、导入别名、类型别名和仅引用一次的局部变量（含切片）。
+
+检查器用不含回调的组件复用 `app.New` 校验，按调用位置报告首个拓扑错误。例如：
+
+```text
+main.go:12:2: app: invalid option: components: app: invalid component graph: component "identity-stores" requires unknown component "postgres-reday"
+```
+
+遇到动态名称、自定义组件、条件追加、切片改写或未知选项时，检查器跳过整次调用。上文的 `keelith.New` 封装入口不在检查范围内。检查通过不代表所有注册路径都已覆盖，实际拓扑仍由运行时 `app.New` 校验。

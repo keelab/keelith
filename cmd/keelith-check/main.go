@@ -1,9 +1,9 @@
 // [INPUT]: 读取检查选项和 Go 包模式。
-// [OUTPUT]: 报告入口装配模式和退出状态。
-// [POS]: 只依据可达代码判定模式，不执行目标应用。
+// [OUTPUT]: 报告装配模式、组件拓扑错误和退出状态。
+// [POS]: 两种检查共用类型信息，不执行目标应用。
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 
-// Command keelith-check 在构建期检查装配入口的实际执行模式。
+// Command keelith-check 在构建期检查装配入口与组件拓扑。
 package main
 
 import (
@@ -15,13 +15,14 @@ import (
 )
 
 func main() {
+	components := flag.Bool("components", false, "check statically known app.Component dependencies")
 	entry := flag.String("wiring", "", "inspect the named wiring function in one package")
 	strict := flag.Bool("require-static", false, "require static wiring (default function: Wire)")
 	flag.Parse()
 	if *strict && *entry == "" {
 		*entry = "Wire"
 	}
-	if *entry == "" {
+	if !*components && *entry == "" {
 		flag.Usage()
 		os.Exit(2)
 	}
@@ -49,6 +50,14 @@ func main() {
 		failed = mode == unknownWiring || (*strict && mode != staticWiring)
 		if failed && reason != "" {
 			fmt.Fprintln(os.Stderr, "keelith-check:", reason)
+		}
+	}
+	if *components {
+		for _, pkg := range pkgs {
+			for _, diagnostic := range checkComponents(pkg) {
+				fmt.Fprintln(os.Stderr, diagnostic)
+				failed = true
+			}
 		}
 	}
 	if failed {

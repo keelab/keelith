@@ -144,7 +144,7 @@ func main() {
 
 ---
 
-## 模块边界：向上导出结果
+## 模块边界：向下传输入，向上导出结果
 
 `di.Provide` 注册构造函数。`di.As((*Repository)(nil))` 将结果绑定到接口。普通结果用 `di.Export` 或 `di.ExportNamed` 显式公开，未导出的 DAO 仍属于子模块。分组贡献需要用 `di.ExportGroup` 显式再导出，父模块才能读到。
 
@@ -156,15 +156,20 @@ type services struct {
 
 func feature(name string) di.Module {
     return di.MustModule(name,
-        di.Provide(func() string { return name }, di.Grouped("services")),
+        di.Require((**Pool)(nil)),
+        di.Provide(NewRepo), // NewRepo(*Pool) *Repo，仅本模块可见
+        di.Provide(func(*Repo) string { return name }, di.Grouped("services")),
         di.ExportGroup((*string)(nil), "services"),
     )
 }
 
 var root = di.MustModule("root",
-    di.Include(feature("a"), feature("b")),
+    di.IncludeWith(feature("a"), di.FromParent((**Pool)(nil))),
+    di.IncludeWith(feature("b"), di.FromParent((**Pool)(nil))),
     di.Provide(func(in services) []string { return in.Names }),
 )
 ```
 
-`di.Build[[]string](ctx, root)` 返回的分组为 `[a b]`。分组按元素类型和组名匹配。本地贡献在前，子模块贡献按 `Include` 顺序追加。没有可见贡献时，消费者得到空切片。声明 `ExportGroup` 却没有对应贡献时，校验失败。向更高一层公开时必须逐层导出。
+`di.Build[[]string](ctx, root)` 返回的分组为 `[a b]`。分组按元素类型和组名匹配。本地贡献在前，子模块贡献按 `Include` 或 `IncludeWith` 顺序追加。没有可见贡献时，消费者得到空切片。声明 `ExportGroup` 却没有对应贡献时，校验失败。向更高一层公开时必须逐层导出。
+
+`Require` 和 `FromParent` 的参数是绑定类型的指针，因此 `*Pool` 使用 `(**Pool)(nil)`。命名输入使用 `RequireNamed` 和 `FromParentNamed`。父子双方都必须声明连接，普通 `Include` 不会自动向父模块查找。两个子模块共享原图中的同一个应用级实例；下一级仍须单独连接。`Validate` 和 `Build` 均检查缺失、重复和冲突的输入，以及可达依赖环。

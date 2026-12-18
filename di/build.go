@@ -126,6 +126,9 @@ func newBuilder(ctx context.Context, modules []Module) (*builder, error) {
 		if module.name == "" {
 			return nil, fmt.Errorf("%w: module %d is invalid", ErrInvalidModule, index)
 		}
+		if len(module.requires) != 0 {
+			return nil, fmt.Errorf("%w: root module %s requires parent input %s", ErrMissingProvider, module.name, module.requires[0])
+		}
 		result.rootModules = append(result.rootModules, module.name)
 		if err := collect(module); err != nil {
 			return nil, err

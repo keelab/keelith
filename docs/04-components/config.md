@@ -131,6 +131,29 @@ _ = serverConfig
 
 旧版的 `NewTypedBinding` 示例已不再适用。typed Component 直接通过 `WithBindings` 接入 Manager，或使用上面的两个组合函数。
 
+### 环境变量源的作用域组合
+
+`env.NewScoped` 一次表达前缀、命名空间和字段白名单，避免在每个调用点重复拼接 `WithNamespace` 和 `WithAllowedFields`。空的 `allowedFields` 表示不启用字段过滤：
+
+```go
+source, err := env.NewScoped(
+    "ORDER_",
+    "server",
+    []string{"http_address", "read_timeout"},
+)
+```
+
+额外环境源选项仍可继续传入，例如 `env.WithLoadOnly()`：
+
+```go
+source, err := env.NewScoped(
+    "ORDER_",
+    "server",
+    []string{"http_address", "read_timeout"},
+    env.WithLoadOnly(),
+)
+```
+
 ---
 
 ## 3. 严格模式与拼写防呆校验 (Strict Mode)

@@ -184,6 +184,26 @@ func New(prefix string, optionList ...Option) (*Source, error) {
 	}, nil
 }
 
+// NewScoped constructs an environment Source with a namespace and optional
+// source-local field allowlist. An empty allowlist leaves all source fields
+// enabled.
+func NewScoped(
+	prefix string,
+	namespace string,
+	allowedFields []string,
+	optionList ...Option,
+) (*Source, error) {
+	options := make([]Option, 0, len(optionList)+2)
+	if strings.TrimSpace(namespace) != "" {
+		options = append(options, WithNamespace(namespace))
+	}
+	if len(allowedFields) > 0 {
+		options = append(options, WithAllowedFields(allowedFields...))
+	}
+	options = append(options, optionList...)
+	return New(prefix, options...)
+}
+
 // LoadOnly reports whether this Source intentionally has no watch lifecycle.
 func (s *Source) LoadOnly() bool {
 	return s != nil && s.loadOnly

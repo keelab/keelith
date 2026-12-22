@@ -100,7 +100,7 @@ func WithNamespace(namespace string) Option {
 	return optionFunc(func(options *options) error {
 		path, err := normalizePath(namespace)
 		if err != nil {
-			return fmt.Errorf("%w: namespace %q is invalid: %v", ErrInvalidOption, namespace, err)
+			return fmt.Errorf("%w: namespace %q is invalid: %w", ErrInvalidOption, namespace, err)
 		}
 		options.namespace = path
 		return nil
@@ -120,7 +120,7 @@ func WithAllowedFields(fields ...string) Option {
 		for _, field := range fields {
 			path, err := normalizePath(field)
 			if err != nil {
-				return fmt.Errorf("%w: allowed field %q is invalid: %v", ErrInvalidOption, field, err)
+				return fmt.Errorf("%w: allowed field %q is invalid: %w", ErrInvalidOption, field, err)
 			}
 			options.allowed[strings.Join(path, ".")] = struct{}{}
 		}

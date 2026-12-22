@@ -49,9 +49,22 @@ func (fn componentOptionFunc[T]) applyComponent(
 
 type componentOptions[T any] struct {
 	defaultValue *T
+	normalizer   func(T) (T, error)
 	validators   []func(T) error
 	apply        func(context.Context, T) error
 	reloadable   []string
+}
+
+// WithComponentNormalizer installs a typed normalization callback.
+// The callback runs after field decoding and before validators.
+func WithComponentNormalizer[T any](normalizer func(T) (T, error)) ComponentOption[T] {
+	return componentOptionFunc[T](func(options *componentOptions[T]) error {
+		if normalizer == nil {
+			return fmt.Errorf("component normalizer is nil")
+		}
+		options.normalizer = normalizer
+		return nil
+	})
 }
 
 // WithComponentDefault supplies a value when the configured subtree is absent.
@@ -124,6 +137,7 @@ type Component[T any] struct {
 	segments   []string
 	valueType  reflect.Type
 	defaultVal *T
+	normalizer func(T) (T, error)
 	validators []func(T) error
 	apply      func(context.Context, T) error
 	reloadable map[string]struct{}
@@ -140,6 +154,8 @@ type Component[T any] struct {
 }
 
 // NewComponent declares one strict typed component configuration.
+// Exported fields may use required:"true" and default:"..." tags for
+// field-level presence and default-value rules.
 func NewComponent[T any](
 	name string,
 	path string,
@@ -183,6 +199,7 @@ func NewComponent[T any](
 		segments:   strings.Split(path, "."),
 		valueType:  valueType,
 		defaultVal: settings.defaultValue,
+		normalizer: settings.normalizer,
 		validators: append([]func(T) error(nil), settings.validators...),
 		apply:      settings.apply,
 		reloadable: reloadable,
@@ -356,20 +373,28 @@ func (component *Component[T]) decode(snapshot Snapshot) (T, error) {
 			return zero, fmt.Errorf("%w: component %q path %q is missing", ErrTypedDecode, component.name, component.path)
 		}
 		value := cloneTyped(*component.defaultVal)
-		for _, validator := range component.validators {
-			if err := validator(cloneTyped(value)); err != nil {
-				return zero, fmt.Errorf("%w: component %q: %w", ErrValidation, component.name, err)
-			}
-		}
-		return value, nil
+		return component.normalizeAndValidate(value)
 	}
 	target := reflect.New(component.valueType).Elem()
 	if err := decodeTypedValue(source, target, component.path); err != nil {
 		return zero, fmt.Errorf("%w: component %q: %w", ErrTypedDecode, component.name, err)
 	}
 	value := target.Interface().(T)
+	return component.normalizeAndValidate(value)
+}
+
+func (component *Component[T]) normalizeAndValidate(value T) (T, error) {
+	if component.normalizer != nil {
+		normalized, err := component.normalizer(cloneTyped(value))
+		if err != nil {
+			var zero T
+			return zero, fmt.Errorf("%w: component %q: %w", ErrNormalization, component.name, err)
+		}
+		value = normalized
+	}
 	for _, validator := range component.validators {
 		if err := validator(cloneTyped(value)); err != nil {
+			var zero T
 			return zero, fmt.Errorf("%w: component %q: %w", ErrValidation, component.name, err)
 		}
 	}
@@ -484,10 +509,29 @@ func decodeTypedValue(source any, target reflect.Value, path string) error {
 		}
 		for name, field := range fields {
 			value, exists := values[name]
+			childPath := path + "." + name
 			if !exists {
+				if field.defaultValue != nil {
+					if *field.defaultValue == "" && field.required {
+						return fmt.Errorf("%w: %s", ErrRequiredField, childPath)
+					}
+					if err := decodeTypedValue(
+						*field.defaultValue,
+						target.Field(field.index),
+						childPath,
+					); err != nil {
+						return err
+					}
+					continue
+				}
+				if field.required {
+					return fmt.Errorf("%w: %s", ErrRequiredField, childPath)
+				}
 				continue
 			}
-			childPath := path + "." + name
+			if field.required && requiredValueMissing(value) {
+				return fmt.Errorf("%w: %s", ErrRequiredField, childPath)
+			}
 			if err := decodeTypedValue(
 				value,
 				target.Field(field.index),
@@ -599,7 +643,9 @@ func decodeTypedValue(source any, target reflect.Value, path string) error {
 }
 
 type typedField struct {
-	index int
+	index        int
+	required     bool
+	defaultValue *string
 }
 
 func typedFields(valueType reflect.Type) (map[string]typedField, error) {
@@ -620,9 +666,41 @@ func typedFields(valueType reflect.Type) (map[string]typedField, error) {
 				valueType,
 			)
 		}
-		fields[name] = typedField{index: index}
+		required, err := requiredField(field)
+		if err != nil {
+			return nil, fmt.Errorf("config field %q: %w", name, err)
+		}
+		var defaultValue *string
+		if value, exists := field.Tag.Lookup("default"); exists {
+			defaultValue = &value
+		}
+		fields[name] = typedField{
+			index:        index,
+			required:     required,
+			defaultValue: defaultValue,
+		}
 	}
 	return fields, nil
+}
+
+func requiredField(field reflect.StructField) (bool, error) {
+	raw, exists := field.Tag.Lookup("required")
+	if !exists || strings.TrimSpace(raw) == "" {
+		return false, nil
+	}
+	required, err := strconv.ParseBool(raw)
+	if err != nil {
+		return false, fmt.Errorf("required tag is invalid")
+	}
+	return required, nil
+}
+
+func requiredValueMissing(value any) bool {
+	if value == nil {
+		return true
+	}
+	text, ok := value.(string)
+	return ok && strings.TrimSpace(text) == ""
 }
 
 func fieldName(field reflect.StructField) string {

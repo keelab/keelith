@@ -68,29 +68,68 @@ type DatabaseConfig struct {
 }
 
 type ServerConfig struct {
-	HTTPAddress string        `json:"http_address" yaml:"http_address"`
-	ReadTimeout time.Duration `json:"read_timeout" yaml:"read_timeout"`
+	HTTPAddress string        `json:"http_address" yaml:"http_address" required:"true"`
+	ReadTimeout time.Duration `json:"read_timeout" yaml:"read_timeout" default:"5s"`
 }
 ```
 
-绑定并监听热重载：
+应用可以用 `config.LoadComponent` 一次完成强类型组件、配置管理器和首次加载。`Value` 是当前配置的独立副本。`Component` 和 `Manager` 用于后续热更新与生命周期控制：
 
 ```go
-// 创建强类型配置容器
-dbCfg := &config.DatabaseConfig{}
-
-// 构建绑定定义
-binding := config.NewTypedBinding("database", dbCfg, func(newVal any) {
-    updated := newVal.(*config.DatabaseConfig)
-    log.Printf("检测到数据库配置动态变更: max_conns=%d", updated.MaxOpenConns)
-})
-
-// 传入 WithConfigFile
-keelith.WithConfigFile(
-    "configs/app.yaml",
-    keelith.WithConfigBindings(binding),
+source, err := env.New(
+    "ORDER_",
+    env.WithNamespace("server"),
+    env.WithAllowedFields("http_address", "read_timeout"),
 )
+if err != nil {
+    return err
+}
+
+loaded, err := config.LoadComponent[ServerConfig](
+    ctx,
+    "server",
+    "server",
+    []config.Source{source},
+    config.WithComponentNormalizer(func(value ServerConfig) (ServerConfig, error) {
+        value.HTTPAddress = strings.TrimSpace(value.HTTPAddress)
+        return value, nil
+    }),
+)
+if err != nil {
+    return err
+}
+serverConfig := loaded.Value
+_ = serverConfig
+
+go func() {
+    _ = loaded.Manager.Watch(ctx)
+}()
 ```
+
+当应用需要自行决定首次加载时机时，使用 `config.NewComponentManager`。它只构造并绑定组件，不读取配置：
+
+```go
+component, manager, err := config.NewComponentManager[ServerConfig](
+    "server",
+    "server",
+    []config.Source{source},
+)
+if err != nil {
+    return err
+}
+if _, err := manager.Load(ctx); err != nil {
+    return err
+}
+serverConfig, ok := component.Current()
+if !ok {
+    return errors.New("server config is not loaded")
+}
+_ = serverConfig
+```
+
+`required:"true"` 会拒绝缺失或空白字符串。`default:"..."` 只在字段缺失时生效，并按字段类型解码。`WithComponentNormalizer` 在字段解码后、校验器运行前执行，适合统一 URL、地址和枚举值的规范化。
+
+旧版的 `NewTypedBinding` 示例已不再适用。typed Component 直接通过 `WithBindings` 接入 Manager，或使用上面的两个组合函数。
 
 ---
 

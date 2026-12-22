@@ -45,6 +45,7 @@ type options struct {
 	pollInterval time.Duration
 	environ      func() []string
 	parser       Parser
+	loadOnly     bool
 	namespace    []string
 	allowed      map[string]struct{}
 }
@@ -94,6 +95,15 @@ func WithParser(parser Parser) Option {
 	})
 }
 
+// WithLoadOnly disables watching for this environment source.
+// The Source still supports Load and can be used by Manager startup.
+func WithLoadOnly() Option {
+	return optionFunc(func(options *options) error {
+		options.loadOnly = true
+		return nil
+	})
+}
+
 // WithNamespace prefixes every emitted path with namespace.
 // For example, namespace "server" maps APP__PORT to server.port.
 func WithNamespace(namespace string) Option {
@@ -135,6 +145,7 @@ type Source struct {
 	pollInterval time.Duration
 	environ      func() []string
 	parser       Parser
+	loadOnly     bool
 	namespace    []string
 	allowed      map[string]struct{}
 }
@@ -167,9 +178,15 @@ func New(prefix string, optionList ...Option) (*Source, error) {
 		pollInterval: settings.pollInterval,
 		environ:      settings.environ,
 		parser:       settings.parser,
+		loadOnly:     settings.loadOnly,
 		namespace:    append([]string(nil), settings.namespace...),
 		allowed:      cloneAllowed(settings.allowed),
 	}, nil
+}
+
+// LoadOnly reports whether this Source intentionally has no watch lifecycle.
+func (s *Source) LoadOnly() bool {
+	return s != nil && s.loadOnly
 }
 
 // Load captures a complete deterministic snapshot of selected variables.
@@ -246,6 +263,9 @@ func (s *Source) Load(ctx context.Context) (config.Snapshot, error) {
 
 // Watch polls the selected environment snapshot and emits revisions.
 func (s *Source) Watch(ctx context.Context) (config.Watcher, error) {
+	if s.LoadOnly() {
+		return nil, config.ErrLoadOnlySource
+	}
 	if ctx == nil {
 		return nil, fmt.Errorf("%w: context is nil", ErrInvalidOption)
 	}

@@ -45,6 +45,8 @@ type options struct {
 	pollInterval time.Duration
 	environ      func() []string
 	parser       Parser
+	namespace    []string
+	allowed      map[string]struct{}
 }
 
 // WithSeparator sets the nested-key separator. The default is "__".
@@ -92,6 +94,40 @@ func WithParser(parser Parser) Option {
 	})
 }
 
+// WithNamespace prefixes every emitted path with namespace.
+// For example, namespace "server" maps APP__PORT to server.port.
+func WithNamespace(namespace string) Option {
+	return optionFunc(func(options *options) error {
+		path, err := normalizePath(namespace)
+		if err != nil {
+			return fmt.Errorf("%w: namespace %q is invalid: %w", ErrInvalidOption, namespace, err)
+		}
+		options.namespace = path
+		return nil
+	})
+}
+
+// WithAllowedFields limits emitted paths to the listed source-local fields.
+// Parent paths include their nested children.
+func WithAllowedFields(fields ...string) Option {
+	return optionFunc(func(options *options) error {
+		if len(fields) == 0 {
+			return fmt.Errorf("%w: allowed fields are empty", ErrInvalidOption)
+		}
+		if options.allowed == nil {
+			options.allowed = make(map[string]struct{}, len(fields))
+		}
+		for _, field := range fields {
+			path, err := normalizePath(field)
+			if err != nil {
+				return fmt.Errorf("%w: allowed field %q is invalid: %w", ErrInvalidOption, field, err)
+			}
+			options.allowed[strings.Join(path, ".")] = struct{}{}
+		}
+		return nil
+	})
+}
+
 // Source maps PREFIX_FOO__BAR to the path foo.bar.
 type Source struct {
 	prefix       string
@@ -99,6 +135,8 @@ type Source struct {
 	pollInterval time.Duration
 	environ      func() []string
 	parser       Parser
+	namespace    []string
+	allowed      map[string]struct{}
 }
 
 // New constructs a prefix-scoped environment Source.
@@ -129,6 +167,8 @@ func New(prefix string, optionList ...Option) (*Source, error) {
 		pollInterval: settings.pollInterval,
 		environ:      settings.environ,
 		parser:       settings.parser,
+		namespace:    append([]string(nil), settings.namespace...),
+		allowed:      cloneAllowed(settings.allowed),
 	}, nil
 }
 
@@ -164,6 +204,10 @@ func (s *Source) Load(ctx context.Context) (config.Snapshot, error) {
 		if err != nil {
 			return config.Snapshot{}, err
 		}
+		if !s.isAllowed(path) {
+			continue
+		}
+		path = append(append([]string(nil), s.namespace...), path...)
 		normalized := strings.Join(path, ".")
 		if previous, duplicate := seen[normalized]; duplicate {
 			return config.Snapshot{}, fmt.Errorf("%w: %s and %s become %s", ErrDuplicatePath, previous, entry.key, normalized)
@@ -235,6 +279,45 @@ func (s *Source) path(key string) ([]string, error) {
 		segments[index] = segment
 	}
 	return segments, nil
+}
+
+func (s *Source) isAllowed(path []string) bool {
+	if len(s.allowed) == 0 {
+		return true
+	}
+	normalized := strings.Join(path, ".")
+	for allowed := range s.allowed {
+		if normalized == allowed || strings.HasPrefix(normalized, allowed+".") {
+			return true
+		}
+	}
+	return false
+}
+
+func normalizePath(raw string) ([]string, error) {
+	segments := strings.Split(strings.TrimSpace(raw), ".")
+	if len(segments) == 0 {
+		return nil, fmt.Errorf("path is empty")
+	}
+	for index, segment := range segments {
+		segment = strings.ToLower(strings.TrimSpace(segment))
+		if segment == "" || strings.Contains(segment, "=") {
+			return nil, fmt.Errorf("path segment %q is invalid", segment)
+		}
+		segments[index] = segment
+	}
+	return segments, nil
+}
+
+func cloneAllowed(source map[string]struct{}) map[string]struct{} {
+	if len(source) == 0 {
+		return nil
+	}
+	clone := make(map[string]struct{}, len(source))
+	for field := range source {
+		clone[field] = struct{}{}
+	}
+	return clone
 }
 
 type watcher struct {

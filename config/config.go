@@ -221,7 +221,11 @@ func (m *Manager) watch(ctx context.Context, ready chan<- error) (result error) 
 
 	watchContext, cancel := context.WithCancel(ctx)
 	watchers := make([]Watcher, 0, len(m.sources))
+	watcherSources := make([]int, 0, len(m.sources))
 	for index, source := range m.sources {
+		if loadOnly, ok := source.(LoadOnlySource); ok && loadOnly.LoadOnly() {
+			continue
+		}
 		watcher, err := source.Watch(watchContext)
 		if err != nil {
 			cancel()
@@ -234,13 +238,14 @@ func (m *Manager) watch(ctx context.Context, ready chan<- error) (result error) 
 			return fmt.Errorf("config: watch source %d returned nil", index)
 		}
 		watchers = append(watchers, watcher)
+		watcherSources = append(watcherSources, index)
 	}
 
 	events := make(chan watchEvent, len(watchers)*2)
 	var readers sync.WaitGroup
 	readers.Add(len(watchers))
 	for index, watcher := range watchers {
-		go readWatcher(watchContext, &readers, events, index, watcher)
+		go readWatcher(watchContext, &readers, events, watcherSources[index], watcher)
 	}
 	defer func() {
 		cancel()

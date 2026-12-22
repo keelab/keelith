@@ -1,5 +1,5 @@
-// [INPUT]: Environment variables and Source namespace/allowed-field options.
-// [OUTPUT]: Verifies namespace prefixing, field whitelisting, and option validation.
+// [INPUT]: Environment variables and Source namespace/allowed-field/load-only options.
+// [OUTPUT]: Verifies namespace prefixing, field whitelisting, load-only startup, and option validation.
 // [POS]: Environment Source boundary tests. They use a deterministic environment callback.
 // [PROTOCOL]: Update this header on change, then check AGENTS.md
 
@@ -9,7 +9,40 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
+
+	"github.com/keelab/keelith/config"
 )
+
+func TestLoadOnlySource(t *testing.T) {
+	source, err := New(
+		"APP_",
+		WithLoadOnly(),
+		WithEnviron(func() []string { return []string{"APP_NAME=keelith"} }),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !source.LoadOnly() {
+		t.Fatal("LoadOnly() = false, want true")
+	}
+	if _, err := source.Watch(context.Background()); !errors.Is(err, config.ErrLoadOnlySource) {
+		t.Fatalf("Watch() error = %v, want ErrLoadOnlySource", err)
+	}
+
+	manager, err := config.New(config.WithSources(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if err := manager.Watch(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Manager.Watch() error = %v, want context deadline", err)
+	}
+	if _, ok := manager.Current(); !ok {
+		t.Fatal("Manager.Current() is unavailable after load-only startup")
+	}
+}
 
 func TestSourceNamespaceAndAllowedFields(t *testing.T) {
 	source, err := New(

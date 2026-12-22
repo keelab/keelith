@@ -389,12 +389,15 @@ func (m *Manager) publish(
 	}
 
 	stored := candidate.Clone()
+	if err := m.notifySubscribers(ctx, stored); err != nil {
+		m.recordRejected(err)
+		return Snapshot{}, false, err
+	}
 	m.current.Store(&publishedSnapshot{snapshot: stored})
-	m.notifySubscribers(ctx, stored)
 	return stored.Clone(), true, nil
 }
 
-func (m *Manager) notifySubscribers(ctx context.Context, snapshot Snapshot) {
+func (m *Manager) notifySubscribers(ctx context.Context, snapshot Snapshot) error {
 	m.subscriberMu.Lock()
 	names := make([]string, 0, len(m.subscribers))
 	subscribers := make(map[string]Subscriber, len(m.subscribers))
@@ -405,6 +408,7 @@ func (m *Manager) notifySubscribers(ctx context.Context, snapshot Snapshot) {
 	m.subscriberMu.Unlock()
 	sort.Strings(names)
 
+	var applyErrors []error
 	for _, name := range names {
 		err := subscribers[name](ctx, snapshot.Clone())
 		status := SubscriberStatus{
@@ -421,7 +425,11 @@ func (m *Manager) notifySubscribers(ctx context.Context, snapshot Snapshot) {
 			m.statuses[name] = status
 		}
 		m.subscriberMu.Unlock()
+		if err != nil {
+			applyErrors = append(applyErrors, fmt.Errorf("subscriber %q: %w", name, err))
+		}
 	}
+	return errors.Join(applyErrors...)
 }
 
 func (m *Manager) recordRejected(err error) {

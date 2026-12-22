@@ -75,6 +75,53 @@ func TestSourceNamespaceAndAllowedFields(t *testing.T) {
 	}
 }
 
+func TestNewScopedConfiguresNamespaceAndAllowlist(t *testing.T) {
+	t.Parallel()
+
+	source, err := NewScoped(
+		"APP_",
+		"server",
+		[]string{"address"},
+		WithEnviron(func() []string {
+			return []string{"APP_ADDRESS=127.0.0.1", "APP_PORT=8080"}
+		}),
+	)
+	if err != nil {
+		t.Fatalf("NewScoped() error = %v", err)
+	}
+	snapshot, err := source.Load(context.Background())
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if value, ok := snapshot.Lookup("server", "address"); !ok || value != "127.0.0.1" {
+		t.Fatalf("server.address = %#v, %v", value, ok)
+	}
+	if _, ok := snapshot.Lookup("server", "port"); ok {
+		t.Fatal("server.port should be filtered by NewScoped")
+	}
+}
+
+func TestNewScopedWithoutAllowlistKeepsFields(t *testing.T) {
+	t.Parallel()
+
+	source, err := NewScoped(
+		"APP_",
+		"server",
+		nil,
+		WithEnviron(func() []string { return []string{"APP_PORT=8080"} }),
+	)
+	if err != nil {
+		t.Fatalf("NewScoped() error = %v", err)
+	}
+	snapshot, err := source.Load(context.Background())
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if value, ok := snapshot.Lookup("server", "port"); !ok || value != "8080" {
+		t.Fatalf("server.port = %#v, %v", value, ok)
+	}
+}
+
 func TestSourceRejectsInvalidNamespaceAndAllowedField(t *testing.T) {
 	if _, err := New("APP_", WithNamespace("")); !errors.Is(err, ErrInvalidOption) {
 		t.Fatalf("empty namespace error = %v, want ErrInvalidOption", err)

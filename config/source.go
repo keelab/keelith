@@ -26,15 +26,28 @@ var (
 	// ErrTypedDecode means a component subtree cannot be decoded into its
 	// declared Go configuration type.
 	ErrTypedDecode = errors.New("config: typed decode failed")
+	// ErrRequiredField means a typed component field was omitted or empty.
+	ErrRequiredField = errors.New("config: required field missing")
+	// ErrNormalization means a typed component normalizer rejected a value.
+	ErrNormalization = errors.New("config: normalization failed")
 	// ErrRestartRequired means a valid update changed a field outside the
 	// component's declared hot-reload boundary.
 	ErrRestartRequired = errors.New("config: component restart required")
+	// ErrLoadOnlySource means a Source does not support Watch.
+	ErrLoadOnlySource = errors.New("config: source is load-only")
 )
 
 // Source loads and watches complete source-local Snapshots.
 type Source interface {
 	Load(context.Context) (Snapshot, error)
 	Watch(context.Context) (Watcher, error)
+}
+
+// LoadOnlySource marks a Source that intentionally has no watch lifecycle.
+// Manager loads it during startup and excludes it from Watch registration.
+type LoadOnlySource interface {
+	Source
+	LoadOnly() bool
 }
 
 // Watcher returns complete source-local Snapshots.
